@@ -1,6 +1,7 @@
 """Solve-only mode: enter a position and get the result with perfect play. No playing."""
-import re
 import sys
+sys.dont_write_bytecode = True  # no __pycache__ folders
+import re
 import time
 import functions
 import parallel
@@ -25,19 +26,22 @@ def show(game):
 
 
 def from_moves(text):
-    """Build a game from README notation, e.g. '1.2222,12 2.22,33'."""
-    game = Game()
-    for word in re.split(r"[\s,]+", re.sub(r"\d+\.", " ", text).strip()):
-        if re.fullmatch(r"[1-3]{4}", word):
-            bx, by, x, y = (int(d) - 1 for d in word)
-            board = by * 3 + bx
-        elif re.fullmatch(r"[1-3]{2}", word) and game.target is not None:
-            x, y = (int(d) - 1 for d in word)
-            board = game.target
+    """Build a game from its digits, e.g. '554'. Spaces are ignored."""
+    digits = "".join(text.split())
+    if not re.fullmatch(r"[1-9]*", digits):
+        raise ValueError("moves are written with the digits 1-9 only")
+    game, rest = Game(), iter(digits)
+    for digit in rest:
+        if game.over:
+            raise ValueError("there are moves after the end of the game")
+        if game.target is None:     # this digit is the board, the next is the square
+            board, digit = int(digit) - 1, next(rest, None)
+            if digit is None:
+                raise ValueError("the last move is missing its square")
         else:
-            raise ValueError(f"can't read move '{word}'")
-        if not game.play(board, y * 3 + x):
-            raise ValueError(f"illegal move '{word}'")
+            board = game.target
+        if not game.play(board, int(digit) - 1):
+            raise ValueError(f"illegal move: board {board + 1}, square {digit}")
     return game
 
 
@@ -87,16 +91,16 @@ def report(game, cores=1):
     seconds = time.perf_counter() - start
     words = {1: f"{player} wins", 0: "draw", -1: f"{player} loses"}
     print(f"Result with perfect play: {words[result]}")
-    print(f"Best move: {sg.notation(move)}   ({seconds:.3f} s, {sg.nodes:,} positions)")
+    print(f"Best move: board {move[0] + 1}, square {move[1] + 1}   ({seconds:.3f} s, {sg.nodes:,} positions)")
     line, played = [], 0
     while not game.over:
         move = parallel.solve_parallel(game, cores)[1]
-        line.append(sg.notation(move))
+        line.append(move)
         game.play(*move)
         played += 1
-    print("One line of perfect play:", " ".join(line))
     for _ in range(played):
         game.undo()
+    print("One line of perfect play (add to the end of your code):", sg.encode(game, line))
 
 
 def chosen_cores():

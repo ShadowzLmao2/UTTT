@@ -3,6 +3,7 @@ import multiprocessing
 import os
 import queue
 import signal
+import time
 import solve_game as sg
 from game import WINS
 
@@ -13,9 +14,13 @@ _pool = None
 _pool_cores = 0
 
 
-def _start_worker(table_size):
+def _start_worker(table_size, warm_up, ready):
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # only the main program handles Ctrl+C
     sg.MAX_TABLE = table_size                     # share the memory limit between cores
+    if warm_up:
+        warm_up()
+    with ready.get_lock():
+        ready.value += 1
 
 
 def _work(move, state, goal):
@@ -33,13 +38,22 @@ def shutdown():
         _pool = None
 
 
-def _get_pool(cores):
-    global _pool, _pool_cores
+def _get_pool(cores, warm_up=None):
+    global _pool, _pool_cores, _ready
     if _pool is None or _pool_cores != cores:
         shutdown()
-        _pool = multiprocessing.Pool(cores, _start_worker, (sg.MAX_TABLE // cores,))
+        _ready = multiprocessing.Value("i", 0)     # workers that have finished starting
+        _pool = multiprocessing.Pool(cores, _start_worker,
+                                     (sg.MAX_TABLE // cores, warm_up, _ready))
         _pool_cores = cores
     return _pool
+
+
+def prepare(cores, warm_up):
+    """Start the workers now and wait until each has run warm_up()."""
+    _get_pool(cores, warm_up)
+    while _ready.value < cores:
+        time.sleep(0.01)
 
 
 def solve_parallel(game, cores=DEFAULT_CORES):

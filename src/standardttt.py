@@ -1,3 +1,5 @@
+import sys
+sys.dont_write_bytecode = True  # no __pycache__ folders
 from config import *
 from functions import askNumber
 from convert_matrix import rotateSmall

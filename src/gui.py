@@ -1,11 +1,13 @@
 import sys
+sys.dont_write_bytecode = True  # no __pycache__ folders
 from functools import lru_cache
 
 import pygame
 from game import Game
-from solve_game import position_key, solve
+from solve_game import HINT_SECONDS, MAX_EMPTIES, playable_empties, position_key, solve
 
-WIDTH, HEIGHT = 634, 704  # starting window size; everything scales from this
+SIDE = 220  # width of the suggested move panel
+WIDTH, HEIGHT = 634 + SIDE, 704  # starting window size; everything scales from this
 PAPER, INK, FAINT = (250, 247, 242), (55, 58, 72), (200, 194, 186)
 # (X colour, O colour, highlight). The second set is safe for common colour blindness.
 NORMAL = ((224, 108, 117), (56, 142, 142), (222, 238, 226))
@@ -18,7 +20,7 @@ def fit(width, height):
     SCALE = min(width / WIDTH, height / HEIGHT)
     CELL, GAP = int(62 * SCALE), int(14 * SCALE)
     BOARD = CELL * 3
-    LEFT = (width - BOARD * 3 - GAP * 2) // 2
+    LEFT = (width - px(SIDE) - BOARD * 3 - GAP * 2) // 2
     TOP = (height - int(HEIGHT * SCALE)) // 2 + px(70)
 
 
@@ -28,7 +30,9 @@ def px(size):
 
 @lru_cache(maxsize=32)
 def get_font(size):
-    return pygame.font.Font(None, size)
+    # pygame's built-in font spaces letters unevenly, so use one from the computer.
+    # These run larger than the built-in font at the same size, hence the 0.75.
+    return pygame.font.SysFont("segoeui,helveticaneue,arial,dejavusans", round(size * 0.75))
 
 
 def board_rect(board):
@@ -83,18 +87,47 @@ def draw(screen, game, blind=False):
     else:
         where = "any highlighted board" if game.target is None else "the highlighted board"
         text, color = f"{'XO'[game.player]} to play in {where}", colors[game.player]
-    answer = best_move(game)
+    answer = solved.get(position_key(game))  # None until solved, or if it cannot be
     if answer:  # outline the best square and say how the game ends with perfect play
         result, move = answer
         pygame.draw.rect(screen, INK, cell_rect(*move).inflate(-px(8), -px(8)), px(3), border_radius=px(8))
         text += {1: " (winning)", 0: " (draw)", -1: " (losing)"}[result]
+    middle = LEFT + (BOARD * 3 + GAP * 2) // 2  # centre of the big board
     label = get_font(px(34)).render(text, True, color)
-    screen.blit(label, label.get_rect(center=(screen.get_width() // 2, TOP - px(39))))
+    screen.blit(label, label.get_rect(center=(middle, TOP - px(39))))
     hint = get_font(px(24)).render("Ctrl+Z: Undo   R: Restart   C: Color Blind Mode   F: Fullscreen   Esc: Quit", True, INK)
-    screen.blit(hint, hint.get_rect(center=(screen.get_width() // 2, TOP + BOARD * 3 + GAP * 2 + px(24))))
+    screen.blit(hint, hint.get_rect(center=(middle, TOP + BOARD * 3 + GAP * 2 + px(24))))
+    draw_panel(screen, game)
+
+
+def suggestion(game):
+    """The lines of text for the side panel."""
+    if game.over:
+        return ["Game over"]
+    key = position_key(game)
+    if key not in solved:
+        return ["Thinking..."]
+    if solved[key] is None:
+        empties = playable_empties(game)
+        if empties > MAX_EMPTIES:
+            return ["Too early to solve", f"{empties} squares open,", f"needs {MAX_EMPTIES} or fewer"]
+        return [f"No answer in {HINT_SECONDS} s"]
+    result, (board, cell) = solved[key]
+    player = "XO"[game.player]
+    outcome = {1: f"{player} can force a win", 0: "Leads to a draw", -1: f"{player} loses any move"}[result]
+    return [f"Board: {PLACES[board]}", f"Square: {PLACES[cell]}", outcome]
+
+
+def draw_panel(screen, game):
+    x = LEFT + BOARD * 3 + GAP * 2 + px(24)
+    screen.blit(get_font(px(30)).render("Suggested move", True, INK), (x, TOP))
+    for i, line in enumerate(suggestion(game)):
+        screen.blit(get_font(px(24)).render(line, True, INK), (x, TOP + px(40 + i * 28)))
 
 
 solved = {}  # position -> solver answer, so redraws are instant
+PLACES = ("top left", "top middle", "top right", "middle left", "center",
+          "middle right", "bottom left", "bottom middle", "bottom right")
 
 
 def best_move(game):
@@ -132,6 +165,10 @@ def main():
     while True:
         draw(screen, game, blind)
         pygame.display.flip()
+        if position_key(game) not in solved:  # the move is on screen before solving starts
+            best_move(game)
+            draw(screen, game, blind)
+            pygame.display.flip()
         event = pygame.event.wait()  # sleep until something happens
         if event.type == pygame.QUIT:
             break

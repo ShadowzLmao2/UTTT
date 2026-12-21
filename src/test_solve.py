@@ -1,4 +1,6 @@
 """Checks solve() against a plain search with no shortcuts, then times it."""
+import sys
+sys.dont_write_bytecode = True  # no __pycache__ folders
 import random, time
 from game import Game
 import solve_game as sg

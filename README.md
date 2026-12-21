@@ -8,12 +8,17 @@ The scope of the project includes:
 - ideally not using Monte Carlo code because I don't want to read it
 
 Why this is coded in Python: this is my first Python project and wanted to learn how to code in Python
+Now I vibecode in this. It's almost entirely vibecoded
 
-Notation: On the first turn or if the player can move anywhere, the xy coordinates of the bigger grid are written first (ex 1.2222 being middle-middle). After a move, a comma is written and then the second players move is written (ex. 1.2222,12). Different turns are represented by a space and then the turn number and a period (ex. 1.2222,12 2.22,33). Moves are assumed to be in the bigger grid where the last move was unless 4 digits are written.
-    For standard tic-tac-toe, a simple xy coordinate system is used, ie (3,1) or (2,2)
+Notation: boards and squares are numbered 1-9 in reading order (1 2 3 on top, 5 in the middle). A game is one digit per move: the square played. When the player may move anywhere (including the first turn), write the board digit and then the square digit. For example, `554` means X plays the middle square of the middle board, then O plays square 4 of that board.
     
 Number of possible gamestates per move:
 - Turn 1: 15 
 - Turn 2: 103
 - Turn 3: 821
 - Turn 4: ?
+
+Difficult positions to calculate:
+92388173719675798566899183948
+95756788128911922639849697944872174231
+776539455262518287246164356715422
