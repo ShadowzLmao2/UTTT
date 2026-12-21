@@ -10,8 +10,12 @@ def main():
         analyze.main()
         return
     try:
-        if ask_to_import and input("Would you like to import a game? (y/n): ") == "y":
-            askForBoardState()
+        if ask_to_import:
+            answer = input("Would you like to import a game? (y/n): ").strip().lower()
+            if answer == "q":
+                raise functions.QuitGame
+            if answer == "y":
+                askForBoardState()
         print("Type q at any time to end the game.")
         drawGrid()
         while not functions.gameDone:

@@ -36,7 +36,7 @@ rng = random.Random(0)
 for _ in range(500):
     g = random_position(rng, rng.randint(1, 9))
     sg.table.clear()
-    result, move = sg.solve(g, 9)
+    result, move = sg.solve_now(g)
     assert result == brute(g)
     g.play(*move)
     assert -brute(g) == result

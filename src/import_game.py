@@ -20,6 +20,10 @@ def askForBoardState():
     #if the chosen board is finished, or 0 is entered, the player can move anywhere
     functions.pastMoveX = askNumber("x of the board to play in (0 for any): ", 0, 3)
     functions.pastMoveY = askNumber("y of the board to play in (0 for any): ", 0, 3)
+    #look for a winner before a draw, or a full board hides player 2's win
     for player in (1,2):
-        if not functions.gameDone:
+        if functions.hasLine(largeGrid, player):
             checkgameDone(player)
+            break
+    else:
+        checkgameDone(1)

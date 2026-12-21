@@ -1,7 +1,9 @@
 """Solve-only mode: enter a position and get the result with perfect play. No playing."""
 import re
+import sys
 import time
 import functions
+import parallel
 import solve_game as sg
 from game import Game, WINS, FULL
 from import_game import askForBoardState
@@ -70,7 +72,7 @@ def from_board():
     return game
 
 
-def report(game):
+def report(game, cores=1):
     show(game)
     if game.over:
         print("This game is already over.")
@@ -78,17 +80,17 @@ def report(game):
     player = "XO"[game.player]
     empties = sg.playable_empties(game)
     print(f"{player} to move, {empties} playable squares. Solving (Ctrl+C to stop)...")
-    if empties > 30:
+    if empties > 38:
         print("This is a very early position, so it may never finish.")
     sg.nodes, start = 0, time.perf_counter()
-    result, move = sg.solve(game, 81)
+    result, move = parallel.solve_parallel(game, cores)
     seconds = time.perf_counter() - start
     words = {1: f"{player} wins", 0: "draw", -1: f"{player} loses"}
     print(f"Result with perfect play: {words[result]}")
     print(f"Best move: {sg.notation(move)}   ({seconds:.3f} s, {sg.nodes:,} positions)")
     line, played = [], 0
     while not game.over:
-        move = sg.solve(game, 81)[1]
+        move = parallel.solve_parallel(game, cores)[1]
         line.append(sg.notation(move))
         game.play(*move)
         played += 1
@@ -97,21 +99,34 @@ def report(game):
         game.undo()
 
 
+def chosen_cores():
+    """Read '--cores N' from the command line."""
+    if "--cores" in sys.argv:
+        try:
+            return max(1, int(sys.argv[sys.argv.index("--cores") + 1]))
+        except (IndexError, ValueError):
+            print("--cores needs a number, using the default.")
+    return parallel.DEFAULT_CORES
+
+
 def main():
-    print("Solve mode. Type q to quit.")
+    cores = chosen_cores()
+    print(f"Solve mode, using up to {cores} CPU cores. Type q to quit.")
     try:
         while True:
             text = input("\nEnter the moves so far, or 'b' to enter a board: ").strip()
             if text.lower() == "q":
                 break
             try:
-                report(from_board() if text.lower() == "b" else from_moves(text))
+                report(from_board() if text.lower() == "b" else from_moves(text), cores)
             except ValueError as error:
                 print(error)
             except KeyboardInterrupt:
                 print("\nStopped solving.")
     except (functions.QuitGame, KeyboardInterrupt, EOFError):
         pass
+    finally:
+        parallel.shutdown()
 
 
 if __name__ == "__main__":

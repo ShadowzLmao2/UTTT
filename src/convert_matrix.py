@@ -1,45 +1,14 @@
 def rotateCWMatrix(matrix):
-    for i in range(0,9):
-        for j in range(0,9):
-            retMatrix[i][j] = matrix[8-j][i]
-    return retMatrix
+    return [[matrix[8-j][i] for j in range(9)] for i in range(9)]
 
 def rotateCCWMatrix(matrix):
-    for i in range(0,9):
-        for j in range(0,9):
-            retMatrix[i][j] = matrix[j][8 - i]
-    return retMatrix
+    return [[matrix[j][8 - i] for j in range(9)] for i in range(9)]
 
 def flipUpMatrix(matrix):
-    for i in range(0,9):
-        for j in range(0,9):
-            retMatrix[i][j] = matrix[8-i][j]
-    return retMatrix
+    return [[matrix[8-i][j] for j in range(9)] for i in range(9)]
 
 def flipRightMatrix(matrix):
-    for i in range(0,9):
-        for j in range(0,9):
-            retMatrix[i][j] = matrix[i][8-j]
-    return retMatrix
+    return [[matrix[i][8-j] for j in range(9)] for i in range(9)]
 
 def rotateSmall(matrix):
-    for i in range(0,3):
-        for j in range(0,3):
-            smallRetMatrix[i][j] = matrix[i][2-j]
-    return smallRetMatrix
-
-    
-smallRetMatrix = (
-    ([0]*3),
-    ([0]*3),
-    ([0]*3))
-retMatrix = (
-    ([0]*9),
-    ([0]*9),
-    ([0]*9),
-    ([0]*9),
-    ([0]*9),
-    ([0]*9),
-    ([0]*9),
-    ([0]*9),
-    ([0]*9))
+    return [[matrix[i][2-j] for j in range(3)] for i in range(3)]
