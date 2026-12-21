@@ -1,18 +1,27 @@
+import sys
 import functions
 from functions import drawGrid, isBoardOpen, openMove, takeMove
 from import_game import askForBoardState
 from config import ask_to_import
 
 def main():
-    if ask_to_import and input("Would you like to import a game? (y/n): ") == "y":
-        askForBoardState()
-    drawGrid()
-    while not functions.gameDone:
-        x, y = functions.pastMoveX, functions.pastMoveY
-        if x != 0 and y != 0 and isBoardOpen(x, y):
-            takeMove()
-        else:
-            openMove()
+    if "--solve" in sys.argv:  # solve-only mode, nothing is played
+        import analyze
+        analyze.main()
+        return
+    try:
+        if ask_to_import and input("Would you like to import a game? (y/n): ") == "y":
+            askForBoardState()
+        print("Type q at any time to end the game.")
+        drawGrid()
+        while not functions.gameDone:
+            x, y = functions.pastMoveX, functions.pastMoveY
+            if x != 0 and y != 0 and isBoardOpen(x, y):
+                takeMove()
+            else:
+                openMove()
+    except (functions.QuitGame, KeyboardInterrupt):
+        print("\nGame ended.")
 
 if __name__ == "__main__":
     main()

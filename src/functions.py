@@ -37,10 +37,16 @@ def drawGrid():
         if (y == 2 or y == 5) and not simplify_table:
             print("---------------------")
 
+class QuitGame(Exception):
+    pass
+
 def askNumber(prompt, low=1, high=3):
     while True:
+        text = input(prompt).strip()
+        if text.lower() == "q":
+            raise QuitGame
         try:
-            number = int(input(prompt))
+            number = int(text)
         except ValueError:
             number = None
         if number is not None and low <= number <= high:
