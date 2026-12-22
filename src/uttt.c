@@ -1,0 +1,511 @@
+// Ultimate Tic-Tac-Toe exact solver: a C port of search() in solve_game.py.
+//
+// Program:  gcc -O3 -march=native uttt.c -o uttt          then  ./uttt CODE
+// Library:  gcc -O3 -march=native -shared -fPIC -pthread -DUTTT_LIB uttt.c -o uttt.so
+// Windows:  gcc -O3 -shared -static -pthread -DUTTT_LIB uttt.c -o uttt.dll
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+static int low_bit(unsigned x) { unsigned long i; _BitScanForward(&i, x); return (int)i; }
+#else
+#define low_bit(x) __builtin_ctz(x)
+#endif
+#ifdef _WIN32
+#define EXPORT __declspec(dllexport)
+#else
+#define EXPORT
+#endif
+
+#define FULL 511
+typedef uint64_t u64;
+// 81 squares (board * 9 + cell): boards 0-6 in lo, boards 7-8 in hi
+typedef struct { u64 lo, hi; } Sq;
+typedef struct { u64 a, b, c; } Entry;      // c = rest of the key, plus the result
+
+static uint8_t WINS[512], FILLED[512];
+static uint16_t COMPLETES[512], TWOS[512 * 512];
+static Sq SQUARES[512];                     // every square of a set of boards
+
+static Entry *table;
+static u64 buckets;                         // a power of 2, two entries in each
+// one of each per thread
+static __thread int killers[10];
+static __thread u64 nodes;
+static __thread int (*check)(void);         // returns nonzero to stop the search
+static __thread int stopped;
+static int abort_all;                       // set to stop every thread
+
+// threads share the table, so a bucket is locked while it is read or written
+#define LOCKS 65536
+static char locks[LOCKS];
+static inline char *lock(const Entry *e) {
+    char *l = &locks[((size_t)(e - table) >> 1) & (LOCKS - 1)];
+    while (__atomic_test_and_set(l, __ATOMIC_ACQUIRE)) {}
+    return l;
+}
+static inline void unlock(char *l) { __atomic_clear(l, __ATOMIC_RELEASE); }
+
+static inline int board_of(Sq s, int b) {
+    return (int)((b < 7 ? s.lo >> 9 * b : s.hi >> 9 * (b - 7)) & FULL);
+}
+static inline void add_bits(Sq *s, int b, u64 bits) {
+    if (b < 7) s->lo |= bits << 9 * b;
+    else s->hi |= bits << 9 * (b - 7);
+}
+
+static void init_tables(void) {
+    static const int lines[8] = {0007, 0070, 0700, 0111, 0222, 0444, 0421, 0124};
+    if (WINS[FULL]) return;
+    for (int m = 0; m < 512; m++) {
+        for (int i = 0; i < 8; i++) if ((m & lines[i]) == lines[i]) WINS[m] = 1;
+        for (int b = 0; b < 9; b++) {
+            FILLED[m] += m >> b & 1;
+            if (m >> b & 1) add_bits(&SQUARES[m], b, FULL);
+        }
+    }
+    for (int m = 0; m < 512; m++)
+        for (int c = 0; c < 9; c++)
+            if (!(m >> c & 1) && WINS[m | 1 << c]) COMPLETES[m] |= 1 << c;
+    for (int mine = 0; mine < 512; mine++)
+        for (int used = 0; used < 512; used++) {
+            if ((used & mine) != mine) continue;
+            for (int c = 0; c < 9; c++)
+                if (!(used >> c & 1) && (COMPLETES[mine | 1 << c] & ~used))
+                    TWOS[mine << 9 | used] |= 1 << c;
+        }
+}
+
+#define KEY_MASK ((1ULL << 40) - 1)
+#define USED (1ULL << 40)
+#define DEPTH(c) ((int)((c) >> 52))
+
+static inline void store(Entry *e, u64 a, u64 b, u64 c, int low, int high, int move, int depth) {
+    Entry n = {a, b, c | USED | (u64)(low + 1) << 41 | (u64)(high + 1) << 43
+                     | (u64)(move + 1) << 45 | (u64)depth << 52};
+    char *l = lock(e);
+    if (e[0].a == a && e[0].b == b && (e[0].c & KEY_MASK) == c) e[0] = n;
+    else if (e[1].a == a && e[1].b == b && (e[1].c & KEY_MASK) == c) e[1] = n;
+    // the first slot keeps the bigger subtree (fewer squares filled)
+    else if (!(e[0].c & USED) || depth <= DEPTH(e[0].c)) { e[1] = e[0]; e[0] = n; }
+    else e[1] = n;
+    unlock(l);
+}
+
+// 1 (win), 0 (draw) or -1 (loss) for the side to move, within alpha..beta.
+static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, int their_won,
+                  int closed, int target, int alpha, int beta, int *root_move) {
+    nodes++;
+    if (!(nodes & 0xFFFF)
+        && (__atomic_load_n(&abort_all, __ATOMIC_RELAXED) || (check && check()))) stopped = 1;
+    if (stopped) return 0;
+    if (closed == FULL) return 0;
+
+    // Can each side still get three boards in a row?
+    if (!WINS[FULL & ~my_dead]) {
+        if (alpha >= 0 || !WINS[FULL & ~their_dead]) return 0;
+    } else if (beta <= 0 && !WINS[FULL & ~their_dead]) return 0;
+
+    Sq taken = {mine.lo | theirs.lo, mine.hi | theirs.hi};
+    Sq k_mine = mine, k_theirs = theirs;
+    int useless = my_dead & their_dead & ~closed;
+    if (useless) {      // only which squares are taken matters on these boards
+        u64 lo = taken.lo & SQUARES[useless].lo, hi = taken.hi & SQUARES[useless].hi;
+        k_mine.lo |= lo; k_mine.hi |= hi;
+        k_theirs.lo |= lo; k_theirs.hi |= hi;
+    }
+    u64 a = k_mine.lo, b_key = k_theirs.lo;
+    u64 c_key = k_mine.hi | k_theirs.hi << 18 | (u64)(target + 1) << 36;
+    u64 h = a * 0x9E3779B97F4A7C15ULL;
+    h = (h ^ h >> 29 ^ b_key) * 0xBF58476D1CE4E5B9ULL;
+    h = (h ^ h >> 32 ^ c_key) * 0x94D049BB133111EBULL;
+    Entry *e = table + 2 * ((h ^ h >> 31) & (buckets - 1));
+
+    int low = -1, high = 1, first = -1;
+    u64 found = 0;
+    char *l = lock(e);
+    for (int i = 0; i < 2; i++)
+        if (e[i].a == a && e[i].b == b_key && (e[i].c & USED) && (e[i].c & KEY_MASK) == c_key) {
+            found = e[i].c;
+            break;
+        }
+    unlock(l);
+    if (found) {
+        low = (int)(found >> 41 & 3) - 1;
+        high = (int)(found >> 43 & 3) - 1;
+        first = (int)(found >> 45 & 127) - 1;
+        if (root_move) *root_move = first;
+        if (low >= beta || low == high) return low;
+        if (high <= alpha) return high;
+    }
+
+    // squares where the opponent could win the whole game with their next move
+    int threat[9] = {0}, threat_boards = 0, depth = 0;
+    for (int m = COMPLETES[their_won] & ~closed; m; m &= m - 1) {
+        int b = low_bit(m);
+        threat[b] = COMPLETES[board_of(theirs, b)] & ~board_of(taken, b);
+        if (threat[b]) threat_boards |= 1 << b;
+    }
+    for (int b = 0; b < 9; b++) depth += FILLED[board_of(taken, b)];
+
+    // score the moves, leaving out those that let the opponent win at once
+    int finishing = COMPLETES[my_won], last = killers[target + 1], count = 0;
+    int scored[81];
+    for (int boards = target < 0 ? FULL & ~closed : 1 << target; boards; boards &= boards - 1) {
+        int b = low_bit(boards);
+        int m = board_of(mine, b), used = m | board_of(theirs, b);
+        if (finishing >> b & 1) {
+            int w = COMPLETES[m] & ~used;
+            if (w) {
+                int move = b * 9 + low_bit(w);
+                store(e, a, b_key, c_key, 1, 1, move, depth);
+                if (root_move) *root_move = move;
+                return 1;
+            }
+        }
+        int twos = TWOS[m << 9 | used];
+        for (int free = FULL & ~used; free; free &= free - 1) {
+            int c = low_bit(free), move = b * 9 + c;
+            int won = COMPLETES[m] >> c & 1;
+            int closes = won || (used | 1 << c) == FULL;
+            int score = 200 * won + 40 * (twos >> c & 1);
+            if ((closes ? closed | 1 << b : closed) >> c & 1) {     // free choice
+                if (threat_boards) {
+                    if (threat_boards & ~(1 << b)) continue;
+                    if (!closes && (threat[b] & ~(1 << c))) continue;
+                }
+                score -= 200;
+            } else {
+                if (b == c) {
+                    if (threat[b] & ~(1 << c)) continue;
+                    score += 10;
+                } else if (threat[c]) continue;
+                score -= 10 * (9 - FILLED[board_of(taken, c)]);
+            }
+            if (move == last) score += 10;
+            if (move == first) score += 10000;
+            // insert in order, highest first
+            int packed = score * 128 + move, i = count++;
+            while (i && scored[i - 1] < packed) { scored[i] = scored[i - 1]; i--; }
+            scored[i] = packed;
+        }
+    }
+    if (!count) {       // every move loses
+        store(e, a, b_key, c_key, -1, -1, -1, depth);
+        return -1;
+    }
+
+    int at = low > alpha ? low : alpha, best = -2, best_move = -1;
+    for (int i = 0; i < count; i++) {
+        int move = scored[i] & 127, b = move / 9, c = move % 9, bit = 1 << b;
+        Sq nm = mine, nt = theirs;
+        add_bits(&nm, b, 1ULL << c);
+        int new_won = my_won, new_closed = closed, dead = my_dead, other_dead = their_dead;
+        int m = board_of(nm, b), t = board_of(theirs, b);
+        if (WINS[m]) {
+            new_won |= bit; new_closed |= bit; other_dead |= bit;
+            add_bits(&nm, b, FULL);                     // all mine
+            if (b < 7) nt.lo &= ~((u64)FULL << 9 * b);
+            else nt.hi &= ~((u64)FULL << 9 * (b - 7));
+        } else if ((m | t) == FULL) {
+            new_closed |= bit; dead |= bit; other_dead |= bit;
+            add_bits(&nm, b, FULL);                     // drawn: set for both
+            add_bits(&nt, b, FULL);
+        } else if (!WINS[FULL & ~m]) {
+            other_dead |= bit;
+        }
+        int value = 0;
+        if (WINS[FULL & ~dead] || WINS[FULL & ~other_dead])
+            value = -search(nt, nm, other_dead, dead, their_won, new_won, new_closed,
+                            new_closed >> c & 1 ? -1 : c, -beta, -at, NULL);
+        if (stopped) return 0;      // don't store half-finished results
+        if (value > best) {
+            best = value; best_move = move;
+            if (value > at) {
+                at = value;
+                if (at >= beta) { killers[target + 1] = move; break; }
+            }
+        }
+    }
+
+    if (best >= beta) low = best;
+    else if (best <= alpha || best <= low) high = best;
+    else low = high = best;
+    store(e, a, b_key, c_key, low, high, best_move, depth);
+    if (root_move) *root_move = best_move;
+    return best;
+}
+
+// ---- library interface ----
+
+// Make room for at least `entries` positions (24 bytes each). 0 on failure.
+EXPORT int uttt_init(u64 entries) {
+    init_tables();
+    u64 n = 1;
+    while (n * 2 < entries) n *= 2;
+    free(table);
+    table = calloc(n * 2, sizeof *table);
+    buckets = table ? n : 0;
+    return table != NULL;
+}
+
+EXPORT void uttt_clear(void) {
+    // fresh zeroed memory is much quicker than zeroing the whole table
+    Entry *fresh = calloc(buckets * 2, sizeof *table);
+    if (fresh) { free(table); table = fresh; }
+    else if (table) memset(table, 0, buckets * 2 * sizeof *table);
+}
+
+EXPORT void uttt_abort(int on) {
+    __atomic_store_n(&abort_all, on, __ATOMIC_RELAXED);
+}
+
+EXPORT void uttt_new_solve(void) {
+    for (int i = 0; i < 10; i++) killers[i] = -1;
+}
+
+// Returns the result, or -2 if callback() asked to stop.
+EXPORT int uttt_search(u64 mine_lo, u64 mine_hi, u64 theirs_lo, u64 theirs_hi,
+                       int my_dead, int their_dead, int my_won, int their_won,
+                       int closed, int target, int alpha, int beta,
+                       int (*callback)(void), int *move, u64 *searched) {
+    Sq mine = {mine_lo, mine_hi}, theirs = {theirs_lo, theirs_hi};
+    check = callback;
+    stopped = 0;
+    nodes = 0;
+    *move = -1;
+    int result = search(mine, theirs, my_dead, their_dead, my_won, their_won,
+                        closed, target, alpha, beta, move);
+    *searched = nodes;
+    return stopped ? -2 : result;
+}
+
+// ---- shorten.py's search: a move order with fewer board digits ----
+
+#define SEEN (1 << 21)
+typedef struct { u64 a, b, c; } Seen;       // a dead end and the budget that failed
+
+typedef struct {
+    int left[2][9], placed[2][9], spare[18];    // see shorten.py
+    int won[2], closed, shortfall, total, count, goal_target, shuffle, out_of_time;
+    long long cap;
+    u64 random;
+    double deadline;
+    int *moves;
+    Seen *seen;
+} Short;
+
+static double now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+static int place(Short *s, int player, int target, int budget) {
+    if (s->count == s->total) return target == s->goal_target;
+    int need = s->shortfall;
+    if (target < 0) need = need ? need : 1;
+    else if (s->spare[target * 2 + player] > 0) need--;
+    if (need > budget) return 0;
+
+    u64 a = 0, b_key = 0, c_key = (u64)(target + 1) << 36;
+    for (int b = 0; b < 7; b++) {
+        a |= (u64)s->left[0][b] << 9 * b;
+        b_key |= (u64)s->left[1][b] << 9 * b;
+    }
+    c_key |= (u64)(s->left[0][7] | s->left[0][8] << 9)
+           | (u64)(s->left[1][7] | s->left[1][8] << 9) << 18;
+    u64 h = a * 0x9E3779B97F4A7C15ULL;
+    h = (h ^ h >> 29 ^ b_key) * 0xBF58476D1CE4E5B9ULL;
+    h = (h ^ h >> 32 ^ c_key) * 0x94D049BB133111EBULL;
+    Seen *seen = &s->seen[(h ^ h >> 31) & (SEEN - 1)];
+    if (seen->a == a && seen->b == b_key && (seen->c & KEY_MASK) == c_key
+        && (int)(seen->c >> 40) - 1 >= budget) return 0;
+
+    if (--s->cap < 0 || (!(s->cap & 255) && now() > s->deadline)) {
+        s->out_of_time = 1;
+        return 0;
+    }
+
+    int other = player ^ 1, rest = budget - (target < 0), n = 0, order[81];
+    double ranks[81];
+    for (int b = 0; b < 9; b++) {
+        if ((target >= 0 && b != target) || (s->closed >> b & 1)) continue;
+        for (int cells = s->left[player][b]; cells; cells &= cells - 1) {
+            int c = low_bit(cells);
+            int marks = s->placed[player][b] | 1 << c, wins = WINS[marks];
+            if (wins) {
+                // a board can't close while it still has marks to be placed
+                if ((s->left[player][b] ^ 1 << c) || s->left[other][b]) continue;
+                if (WINS[s->won[player] | 1 << b] && s->count + 1 < s->total) continue;
+            }
+            int shut = (s->closed >> c & 1)
+                || (c == b && (wins || (marks | s->placed[other][b]) == FULL));
+            double rank = (s->spare[c * 2 + other] >= 0) - (s->spare[b * 2 + player] > 0)
+                          + (shut || s->spare[c * 2 + other] < 0) * 0.5;
+            if (s->shuffle) {
+                s->random ^= s->random << 13;
+                s->random ^= s->random >> 7;
+                s->random ^= s->random << 17;
+                rank += (s->random >> 11) * (1.5 / 9007199254740992.0);
+            }
+            int i = n++;
+            while (i && ranks[i - 1] > rank) {
+                ranks[i] = ranks[i - 1]; order[i] = order[i - 1]; i--;
+            }
+            ranks[i] = rank; order[i] = b * 9 + c;
+        }
+    }
+
+    for (int i = 0; i < n; i++) {
+        int b = order[i] / 9, c = order[i] % 9;
+        int out = b * 2 + player, into = c * 2 + other;
+        int old_short = s->shortfall, old_closed = s->closed, old_won = s->won[player];
+        s->shortfall -= s->spare[out] > 0;
+        s->spare[out]--;
+        s->shortfall += s->spare[into] >= 0;
+        s->spare[into]++;
+        s->left[player][b] ^= 1 << c;
+        s->placed[player][b] |= 1 << c;
+        if (WINS[s->placed[player][b]]) {
+            s->won[player] |= 1 << b;
+            s->closed |= 1 << b;
+        } else if ((s->placed[0][b] | s->placed[1][b]) == FULL) s->closed |= 1 << b;
+        s->moves[s->count++] = order[i];
+        int found = place(s, other, s->closed >> c & 1 ? -1 : c, rest);
+        if (!found) s->count--;
+        s->placed[player][b] ^= 1 << c;
+        s->left[player][b] ^= 1 << c;
+        s->spare[into]--;
+        s->spare[out]++;
+        s->shortfall = old_short;
+        s->closed = old_closed;
+        s->won[player] = old_won;
+        if (found) return 1;
+        if (s->out_of_time) return 0;
+    }
+    seen->a = a;
+    seen->b = b_key;
+    seen->c = c_key | (u64)(budget + 1) << 40;
+    return 0;
+}
+
+// marks: X's nine boards then O's. Looks for under `limit` board digits.
+// 1: found, moves filled. 0: none is shorter. -1: out of time. -2: no memory.
+EXPORT int uttt_shorten(const int *marks, int goal_target, int limit, double seconds, int *moves) {
+    init_tables();
+    Short s = {0};
+    s.goal_target = goal_target;
+    s.moves = moves;
+    for (int p = 0; p < 2; p++)
+        for (int b = 0; b < 9; b++) {
+            s.left[p][b] = marks[p * 9 + b];
+            for (int c = 0; c < 9; c++)
+                if (s.left[p][b] >> c & 1) {
+                    s.total++;
+                    s.spare[b * 2 + p]++;
+                    s.spare[c * 2 + (p ^ 1)]--;
+                }
+        }
+    for (int i = 0; i < 18; i++) if (s.spare[i] > 0) s.shortfall += s.spare[i];
+    if (!s.total) return 0;
+    s.seen = calloc(SEEN, sizeof *s.seen);
+    if (!s.seen) return -2;
+    s.random = 0x123456789ULL;
+    s.deadline = now() + seconds;
+
+    int budget = s.shortfall > 1 ? s.shortfall : 1, result = 0;
+    double attempt = 2000;
+    while (budget < limit) {
+        s.cap = (long long)attempt;
+        s.out_of_time = 0;
+        if (place(&s, 0, -1, budget)) { result = 1; break; }
+        if (s.out_of_time) {
+            if (now() > s.deadline) { result = -1; break; }
+            attempt *= 1.3;
+            s.shuffle = 1;
+            continue;
+        }
+        budget++;
+        attempt = 2000;
+        s.shuffle = 0;
+    }
+    free(s.seen);
+    return result;
+}
+
+// ---- command line program ----
+#ifndef UTTT_LIB
+static int marks[2][9], won[2], closed, player, target = -1, winner = -1;
+
+static int legal(int b, int c) {
+    return winner < 0 && !(closed >> b & 1) && (target < 0 || b == target)
+        && !((marks[0][b] | marks[1][b]) >> c & 1);
+}
+
+static void play(int b, int c) {
+    marks[player][b] |= 1 << c;
+    if (WINS[marks[player][b]]) {
+        won[player] |= 1 << b; closed |= 1 << b;
+        if (WINS[won[player]]) winner = player;
+    } else if ((marks[0][b] | marks[1][b]) == FULL) closed |= 1 << b;
+    target = closed >> c & 1 ? -1 : c;
+    player ^= 1;
+}
+
+// One digit per move, plus the board first when the player may move anywhere.
+static int read_code(const char *s) {
+    while (*s) {
+        if (*s < '1' || *s > '9') return 0;
+        int b = target;
+        if (b < 0) { b = *s++ - '1'; if (*s < '1' || *s > '9') return 0; }
+        int c = *s++ - '1';
+        if (!legal(b, c)) return 0;
+        play(b, c);
+    }
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    init_tables();
+    if (argc != 2) { fprintf(stderr, "usage: uttt CODE\n"); return 1; }
+    if (!read_code(argv[1])) { fprintf(stderr, "illegal or malformed code\n"); return 1; }
+    if (winner >= 0 || closed == FULL) { puts("This game is already over."); return 0; }
+    if (!uttt_init(1 << 23)) { fprintf(stderr, "not enough memory\n"); return 1; }
+
+    int p = player, dead[2] = {0, 0};
+    Sq s[2] = {{0, 0}, {0, 0}};
+    for (int b = 0; b < 9; b++)
+        for (int q = 0; q < 2; q++) {
+            if (closed >> b & 1) {
+                if (!(won[q ^ 1] >> b & 1)) add_bits(&s[q], b, FULL);
+                if (!(won[q] >> b & 1)) dead[q] |= 1 << b;
+            } else {
+                add_bits(&s[q], b, marks[q][b]);
+                if (!WINS[FULL & ~marks[q ^ 1][b]]) dead[q] |= 1 << b;
+            }
+        }
+
+    uttt_new_solve();
+    clock_t start = clock();
+    u64 total = 0, searched;
+    int goal, move = -1, result = -1;
+    for (goal = 1; goal >= 0; goal--) {     // can I win? if not, can I draw?
+        int value = uttt_search(s[p].lo, s[p].hi, s[p ^ 1].lo, s[p ^ 1].hi,
+                                dead[p], dead[p ^ 1], won[p], won[p ^ 1], closed, target,
+                                goal - 1, goal, NULL, &move, &searched);
+        total += searched;
+        if (value >= goal) { result = goal; break; }
+        move = -1;
+    }
+    for (int i = 0; move < 0 && i < 81; i++) if (legal(i / 9, i % 9)) move = i;
+    printf("%c %s\nbest move: board %d, square %d\n%.3f s, %llu positions\n",
+           "XO"[p], result == 1 ? "wins" : result == 0 ? "draws" : "loses",
+           move / 9 + 1, move % 9 + 1, (double)(clock() - start) / CLOCKS_PER_SEC,
+           (unsigned long long)total);
+    return 0;
+}
+#endif

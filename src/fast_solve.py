@@ -1,0 +1,125 @@
+# Swaps solve_game.search() for the C version in uttt.c, if it has been built.
+# Without the library nothing changes and the Python search is used.
+#
+#     python fast_solve.py     build the library (needs gcc)
+import ctypes
+import os
+import signal
+import subprocess
+import sys
+import threading
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIBRARY = os.path.join(HERE, "uttt.dll" if os.name == "nt" else "uttt.so")
+LOW = (1 << 63) - 1
+CHECK = ctypes.CFUNCTYPE(ctypes.c_int)
+
+
+def build() -> None:
+    extra = ["-static"] if os.name == "nt" else ["-fPIC"]
+    subprocess.run(["gcc", "-O3", "-march=native", "-shared", "-pthread", "-DUTTT_LIB", *extra,
+                    os.path.join(HERE, "uttt.c"), "-o", LIBRARY], check=True)
+    print("Built", LIBRARY)
+
+
+def install(sg) -> None:
+    # Call with the solve_game module.
+    if not os.path.exists(LIBRARY):
+        return
+    lib = ctypes.CDLL(LIBRARY)
+    if not hasattr(lib, "uttt_shorten"):
+        print("uttt.c has changed: run python fast_solve.py to rebuild it.", file=sys.stderr)
+        return
+    u64, i = ctypes.c_uint64, ctypes.c_int
+    lib.uttt_init.argtypes = [u64]
+    lib.uttt_search.argtypes = [u64] * 4 + [i] * 8 + [CHECK, ctypes.POINTER(i), ctypes.POINTER(u64)]
+    size = 0
+
+    def ready() -> None:
+        # Make the table, or empty it. Only the main thread calls this.
+        nonlocal size
+        if size != sg.MAX_TABLE:        # made on first use; workers get a smaller one
+            if not lib.uttt_init(sg.MAX_TABLE):
+                raise MemoryError("no room for the table")
+            size = sg.MAX_TABLE
+        if not sg.table:                # sg.table.clear() also clears the C table
+            lib.uttt_clear()
+            lib.uttt_new_solve()
+            sg.table[-1] = (0, 0, -1)   # no position has this key: marks the C table as in use
+
+    def run(state, alpha, beta, check) -> tuple[int, int, int]:
+        # (result, best move, positions searched). Safe to call from several threads.
+        mine, theirs, *rest = state
+        move, searched = i(), u64()
+        value = lib.uttt_search(mine & LOW, mine >> 63, theirs & LOW, theirs >> 63,
+                                *rest, alpha, beta, check, ctypes.byref(move), ctypes.byref(searched))
+        return value, move.value, searched.value
+
+    def search(mine, theirs, my_dead, their_dead, my_won, their_won, closed, target, alpha, beta):
+        ready()
+        error = []
+
+        @CHECK
+        def check() -> int:             # deadline, throttling, Q and Ctrl+C
+            if error:
+                return 1
+            try:
+                sg.check_in()
+                return 0
+            except BaseException as caught:
+                error.append(caught)
+                return 1
+
+        # Ctrl+C would be lost if it raised inside check(), so only note it there
+        plain = signal.getsignal(signal.SIGINT)
+        catch = plain is signal.default_int_handler and threading.current_thread() is threading.main_thread()
+        if catch:
+            signal.signal(signal.SIGINT, lambda *_: error.append(KeyboardInterrupt()))
+        state = (mine, theirs, my_dead, their_dead, my_won, their_won, closed, target)
+        value, move, searched = run(state, alpha, beta, check)
+        if catch:
+            signal.signal(signal.SIGINT, plain)
+        sg.nodes += searched
+        if error:
+            raise error[0]
+        # solve_game reads the best move at the root from its own table
+        key = sg.make_key(*state)
+        sg.table[key] = (-1, 1, move)
+        return value
+
+    def work(position, goal: int) -> tuple[int, int]:
+        # For parallel.py's threads: (result, positions searched).
+        value, _, searched = run(sg.pack(position), goal - 1, goal, CHECK())    # no callback
+        return value, searched
+
+    lib.uttt_shorten.argtypes = [ctypes.POINTER(i), i, i, ctypes.c_double, ctypes.POINTER(i)]
+
+    def shorten(marks, target: int, limit: int, seconds: float):
+        # Runs on a side thread so that Ctrl+C still works.
+        moves, answer = (i * 81)(), []
+        flat = (i * 18)(*marks[0], *marks[1])
+        thread = threading.Thread(daemon=True, target=lambda: answer.append(
+            lib.uttt_shorten(flat, target, limit, seconds, moves)))
+        thread.start()
+        while thread.is_alive():
+            thread.join(0.1)
+        if not answer or answer[0] == -2:
+            raise MemoryError("no room for the table")
+        total = sum(bin(m).count("1") for player in marks for m in player)
+        found = [divmod(move, 9) for move in moves[:total]] if answer[0] == 1 else None
+        return found, answer[0] != -1
+
+    def clear() -> None:
+        sg.table.clear()
+        lib.uttt_clear()
+
+    sg.search = search
+    sg.shared = (ready, work, lib.uttt_abort, clear)
+    sg.fast_shorten = shorten
+
+
+if __name__ == "__main__":
+    try:
+        build()
+    except (OSError, subprocess.CalledProcessError) as problem:
+        sys.exit(f"Could not build: {problem}")

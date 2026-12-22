@@ -470,3 +470,11 @@ def encode(game: Game, moves: list[Move]) -> str:
     for _ in range(played):
         game.undo()
     return digits
+
+
+# use the C search (uttt.c) if it has been built, see fast_solve.py
+import sys
+import fast_solve
+shared: tuple[Callable, Callable, Callable, Callable] | None = None     # set by fast_solve: what parallel.py needs to use threads
+fast_shorten: Callable[..., tuple[list[Move] | None, bool]] | None = None   # set by fast_solve: shorten.py's search in C
+fast_solve.install(sys.modules[__name__])

@@ -53,6 +53,11 @@ def shorten(code: str, seconds: float = 30) -> tuple[str, bool]:
                 spare[square % 9 * 2 + 1 - p] -= 1
     short: int = sum(n for n in spare if n > 0)     # arrows with nothing to follow
 
+    if sg.fast_shorten:     # the same search in C, much quicker
+        found, proven = sg.fast_shorten(goal.marks, -1 if goal.target is None else goal.target,
+                                        len(code) - total, seconds)
+        return (code if found is None else sg.encode(Game(), found)), proven
+
     failed: dict[tuple[int, int, int], int] = {}    # position -> budget that was not enough
     rng: random.Random = random.Random(1)
     deadline: float = time.monotonic() + seconds

@@ -88,6 +88,22 @@ def from_board() -> Game:
     return game
 
 
+# Run report(), stopping it if q is pressed.
+def report_until_q(game: Game, cores: int) -> None:
+    import hardest_solvable_position as hardest     # it imports this file
+    plain = sg.check_in
+    with hardest.keyboard() as pressed:
+        def check_in() -> None:
+            plain()
+            if pressed():
+                raise KeyboardInterrupt
+        sg.check_in = check_in
+        try:
+            report(game, cores)
+        finally:
+            sg.check_in = plain
+
+
 # Solve a position and print the result, best move and one line of perfect play.
 def report(game: Game, cores: int = 1) -> None:
     show(game)
@@ -96,7 +112,7 @@ def report(game: Game, cores: int = 1) -> None:
         return
     player: str = "XO"[game.player]
     empties: int = sg.playable_empties(game)
-    print(f"{player} to move, {empties} playable squares. Solving (Ctrl+C to stop)...")
+    print(f"{player} to move, {empties} playable squares. Solving (press q to stop)...")
     if empties > 38:
         print("This is a very early position, so it may never finish.")
     start: float
@@ -140,7 +156,7 @@ def main() -> None:
             if text.lower() == "q":
                 break
             try:
-                report(from_board() if text.lower() == "b" else from_moves(text), cores)
+                report_until_q(from_board() if text.lower() == "b" else from_moves(text), cores)
             except ValueError as error:
                 print(error)
             except KeyboardInterrupt:

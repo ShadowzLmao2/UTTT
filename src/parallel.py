@@ -1,11 +1,13 @@
 # Solves a position on several CPU cores by giving each core different replies
-# to the move being tried.
+# to the move being tried. With the C library the cores are threads that share one
+# table; without it they are separate processes.
 import copy
 import multiprocessing
 import os
 import queue
 import signal
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import solve_game as sg
 from game import WINS
 from collections.abc import Callable
@@ -42,6 +44,8 @@ def _work(move: Move, position: Game, goal: int) -> tuple[Move, int, int]:
 def shutdown() -> None:
     # Stop the worker processes and anything they are still solving.
     global _pool
+    if sg.shared:
+        sg.shared[3]()          # forget the shared table
     if _pool:
         _pool.terminate()
         _pool.join()
@@ -61,6 +65,8 @@ def _get_pool(cores: int, warm_up: Callable[[], None] | None = None) -> Pool:
 
 def prepare(cores: int, warm_up: Callable[[], None]) -> None:
     # Start the workers now and wait until each has run warm_up().
+    if sg.shared:
+        return          # threads need no starting or warming up
     _get_pool(cores, warm_up)
     while _ready.value < cores:
         time.sleep(0.01)
@@ -103,6 +109,8 @@ def solve_parallel(game: Game, cores: int = DEFAULT_CORES) -> tuple[int, Move]:
     if cores <= 1 or sg.playable_empties(game) <= SINGLE_CORE_EMPTIES:
         return sg.solve_now(game)
 
+    if sg.shared:
+        sg.shared[0]()
     me: int = game.player
     for board, cell in (moves := _ordered(game)):
         if WINS[game.marks[me][board] | 1 << cell] and WINS[game.won[me] | 1 << board]:
@@ -123,6 +131,30 @@ def solve_parallel(game: Game, cores: int = DEFAULT_CORES) -> tuple[int, Move]:
     return -1, moves[0]
 
 
+def _on_threads(positions: list[Game], goal: int, cores: int) -> bool:
+    # True if every position reaches the goal, searching `cores` at a time.
+    assert sg.shared        # only called when the C library is loaded
+    _, work, abort, _ = sg.shared
+    with ThreadPoolExecutor(cores) as threads:
+        running: set = set()
+        try:
+            while positions or running:
+                sg.check_in()       # lets solve mode stop on q
+                while positions and len(running) < cores:
+                    running.add(threads.submit(work, positions.pop(0), goal))
+                done, running = wait(running, timeout=0.1, return_when=FIRST_COMPLETED)
+                for future in done:
+                    value, count = future.result()
+                    sg.nodes += count
+                    if value < goal:
+                        return False
+        finally:
+            abort(1)            # stop the searches no longer needed
+            wait(running)
+            abort(0)
+    return True
+
+
 def _every_reply(game: Game, goal: int, cores: int) -> bool:
     # The opponent is to move. Can we reach the goal (1 win, 0 draw) whatever
     # they reply? Every reply has to be checked, so the cores share them out.
@@ -137,11 +169,15 @@ def _every_reply(game: Game, goal: int, cores: int) -> bool:
         finally:
             game.undo()
 
+    if sg.shared:
+        return _on_threads([position for _, position in jobs], goal, cores)
+
     results: queue.Queue[tuple[Move, int, int] | BaseException] = queue.Queue()
     running: int = 0
     try:
         pool: Pool = _get_pool(cores)
         while jobs or running:
+            sg.check_in()       # lets solve mode stop on q
             while jobs and running < cores:
                 move: Move
                 position: Game
