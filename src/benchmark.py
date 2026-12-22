@@ -15,7 +15,7 @@ import random
 import statistics
 import threading
 import time
-import hardest_solvable_position as hardest
+import hardest_positions as hardest
 import parallel
 import solve_game as sg
 from analyze import from_moves

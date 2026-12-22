@@ -1,18 +1,19 @@
 # Looks for the hardest position to solve with a given number of open squares.
 #
-#     python hardest_solvable_position.py 30                 press Q (or Ctrl+C) to stop and see the best
-#     python hardest_solvable_position.py 30 --cores 4       use 4 CPU cores
-#     python hardest_solvable_position.py 30 --time 600     stop after 10 minutes
-#     python hardest_solvable_position.py 30 --tries 1000   stop after solving 1000 positions
-#     python hardest_solvable_position.py 30 --start CODE   carry on from an earlier record
+#     python hardest_positions.py 30                 press Q (or Ctrl+C) to stop and see the best
+#                                                            press N to go on to the next number
+#     python hardest_positions.py 30 --cores 4       use 4 CPU cores
+#     python hardest_positions.py 30 --time 600     stop after 10 minutes
+#     python hardest_positions.py 30 --tries 1000   stop after solving 1000 positions
+#     python hardest_positions.py 30 --start CODE   carry on from an earlier record
 #
 # Several numbers: it works through them in the order written, giving each one the
 # --time and/or --tries, then starts over, until you press Q.
-#     python hardest_solvable_position.py 2-81 --time 60
-#     python hardest_solvable_position.py 40-30 --tries 500
-#     python hardest_solvable_position.py 36,38,20-25 --time 600 --tries 1000   whichever comes first
-#     python hardest_solvable_position.py                  carry on where you stopped
-# The place is saved in hardest_progress.txt. Running the same list again also
+#     python hardest_positions.py 2-81 --time 60
+#     python hardest_positions.py 40-30 --tries 500
+#     python hardest_positions.py 36,38,20-25 --time 600 --tries 1000   whichever comes first
+#     python hardest_positions.py                  carry on where you stopped
+# The place is saved in hardest_positions_progress.txt. Running the same list again also
 # carries on; add --restart to go back to the beginning. A different list starts
 # at its beginning and replaces the saved place.
 #
@@ -21,9 +22,9 @@
 # when the solver changes). Most new
 # positions are made by changing the last few moves of a hard one.
 # It also learns what hard positions look like, and solves the likeliest ones first.
-# The record for each number of open squares is saved in hardest_records.txt,
+# The record for each number of open squares is saved in hardest_positions_records.txt,
 # and the next search for that number carries on from it (--start overrides this).
-# The second hardest is saved in hardest_second_records.txt.
+# The second hardest is saved in hardest_positions_second_records.txt.
 # It stops by itself once it can't find any new positions, which only happens when
 # there are very few of them (nearly all squares open).
 import sys
@@ -45,7 +46,7 @@ import solve_game as sg
 from analyze import from_moves
 from game import Game, Move, WINS, FULL
 
-PROGRESS: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_progress.txt")
+PROGRESS: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_positions_progress.txt")
 NEEDS_TIME: int = 40        # above this many open squares a position may never finish
 KEEP: int = 10              # how many of the hardest positions to build on
 FRESH: float = 0.25         # share of positions made from a new random game
@@ -54,8 +55,8 @@ QUEUE: int = 4               # positions waiting per core
 SAMPLE: int = 16             # candidates compared to choose the next one to solve
 EXPLORE: float = 0.2         # share chosen blindly, so the guesses don't narrow too far
 LEARN_FIRST: int = 40        # results needed before the guesses are used
-RECORDS: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_records.txt")
-SECOND: str = os.path.join(os.path.dirname(RECORDS), "hardest_second_records.txt")
+RECORDS: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_positions_records.txt")
+SECOND: str = os.path.join(os.path.dirname(RECORDS), "hardest_positions_second_records.txt")
 
 
 def replay(moves: list[Move]) -> Game:
@@ -345,6 +346,17 @@ def write_records(records: dict[int, list[str]], path: str = RECORDS) -> None:
     os.replace(path + ".tmp", path)
 
 
+next_wanted: bool = False    # N was pressed: move on to the next number
+
+
+def stops(key: str) -> bool:
+    # Handle one key press. True if it is Q.
+    global next_wanted
+    if key.lower() == "n":
+        next_wanted = True
+    return key.lower() == "q"
+
+
 @contextmanager
 def keyboard() -> Iterator[Callable[[], bool]]:
     # Gives a function that says whether Q has been pressed, without waiting.
@@ -355,7 +367,7 @@ def keyboard() -> Iterator[Callable[[], bool]]:
 
         def pressed_windows() -> bool:
             while msvcrt.kbhit():
-                if msvcrt.getwch().lower() == "q":
+                if stops(msvcrt.getwch()):
                     return True
             return False
 
@@ -367,7 +379,7 @@ def keyboard() -> Iterator[Callable[[], bool]]:
 
         def pressed() -> bool:
             while select.select([sys.stdin], [], [], 0)[0]:
-                if os.read(sys.stdin.fileno(), 1).lower() == b"q":
+                if stops(os.read(sys.stdin.fileno(), 1).decode(errors="ignore")):
                     return True
             return False
 
@@ -428,6 +440,8 @@ def search_for(empties: int, cores: int, time_limit: float | None, tries: int | 
     # Look for the hardest position with `empties` open squares. `given` means
     # `start` came from --start. `tally` is kept up to date with the positions
     # tried and seconds spent. Returns True if you asked it to stop.
+    global next_wanted
+    next_wanted = False
     stopped: bool = False
     rng: random.Random = random.Random()
     best: list[tuple[float, list[Move], int]] = []    # seconds, moves, score; hardest first
@@ -444,7 +458,7 @@ def search_for(empties: int, cores: int, time_limit: float | None, tries: int | 
             print(f"Record to beat: {describe(best[0][0], best[0][2])}  {saved[2]}")
     misses: int = 0             # tries since the last new position
     if not brief:
-        print(f"{empties} open, {cores} cores. Q to stop.", flush=True)
+        print(f"{empties} open, {cores} cores. Q to stop, N for next.", flush=True)
     if os.name == "nt":
         os.system("")   # lets Windows terminals redraw lines
     shared = multiprocessing.Array("d", cores * 3, lock=False)
@@ -462,6 +476,8 @@ def search_for(empties: int, cores: int, time_limit: float | None, tries: int | 
         while True:
                 if stop_pressed():
                     stopped = True
+                    break
+                if next_wanted:
                     break
                 tally["tried"], tally["seconds"] = tried, time.monotonic() - began
                 tick()
@@ -503,10 +519,10 @@ def search_for(empties: int, cores: int, time_limit: float | None, tries: int | 
                         save_record(empties, seconds, sg.encode(Game(), moves), score)
                 if time.monotonic() - drawn >= 0.25:
                     drawn = time.monotonic()
-                    status: str = f"{tried:,} tried. Q to stop."
+                    status: str = f"{tried:,} tried. Q to stop, N for next."
                     if tries is not None:
                         left: str = eta(tried, tries, finished, cores, end - drawn)
-                        status = f"{left}, {tried:,}/{tries:,} tried. Q to stop."
+                        status = f"{left}, {tried:,}/{tries:,} tried. Q to stop, N for next."
                     if time_limit is not None:      # a bar for the time used up
                         used: float = min(1.0, (drawn - began) / time_limit)
                         filled: int = int(used * 20)
@@ -596,7 +612,7 @@ def cycle(state: dict, cores: int) -> None:
                 left: float | None = None if limit is None else limit - before[1]
                 more: int | None = None if tries is None else tries - before[0]
                 if (left is None or left > 0) and (more is None or more > 0):
-                    print(f"Lap {state['lap']}, {state['index'] + 1}/{len(order)}: {empties} open. Q to stop.", flush=True)
+                    print(f"Lap {state['lap']}, {state['index'] + 1}/{len(order)}: {empties} open. Q to stop, N for next.", flush=True)
                     start: list[Move] = []
                     record: list[str] | None = load_records().get(empties)
                     if record:
@@ -625,7 +641,7 @@ def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description="Find a hard position to solve.")
     parser.add_argument("empties", nargs="?",
                         help="open squares (1-81): one number, a range like 2-81, or a list like 40,38,20-25")
-    parser.add_argument("--cores", type=int, default=max(1, (os.cpu_count() or 2) - 1))
+    parser.add_argument("--cores", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--start", metavar="CODE", help="digit code of an earlier record to build on")
     parser.add_argument("--time", type=float, help="stop after this many seconds (for each number, if several)")
     parser.add_argument("--tries", type=int, help="stop after solving this many positions (for each number)")
@@ -664,9 +680,22 @@ def main() -> None:
             except ValueError as error:
                 parser.error(f"{source}: {error}")
         with keyboard() as stop_pressed:
-            search_for(order[0], args.cores, args.time, args.tries, start, args.start is not None,
-                       stop_pressed, {}, lambda: None, False)
-        return
+            empties: int = order[0]
+            given: bool = args.start is not None
+            while True:
+                stopped: bool = search_for(empties, args.cores, args.time, args.tries, start, given,
+                                           stop_pressed, {}, lambda: None, False)
+                if stopped or not next_wanted or empties == 81:
+                    return
+                empties += 1            # N: carry on with one more open square
+                given, start = False, []
+                record: list[str] | None = load_records().get(empties)
+                if record:
+                    try:
+                        start = start_from(empties, record[2])
+                    except ValueError as error:
+                        print(f"Ignoring the saved record: {error}")
+                print()
 
     if args.start is not None:
         parser.error("--start only works with a single number")

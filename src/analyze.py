@@ -7,7 +7,7 @@ import functions
 import parallel
 import solve_game as sg
 from game import Game, WINS, FULL
-from import_game import askForBoardState
+from functions import askForBoardState
 from collections.abc import Iterator
 from game import Move
 
@@ -90,7 +90,7 @@ def from_board() -> Game:
 
 # Run report(), stopping it if q is pressed.
 def report_until_q(game: Game, cores: int) -> None:
-    import hardest_solvable_position as hardest     # it imports this file
+    import hardest_positions as hardest     # it imports this file
     plain = sg.check_in
     with hardest.keyboard() as pressed:
         def check_in() -> None:

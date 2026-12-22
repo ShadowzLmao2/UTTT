@@ -5,7 +5,6 @@ import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 from config import *
 from functions import askNumber, QuitGame
-from convert_matrix import rotateSmall
 firstMove: bool = True
 filledXY: list[int] = [-1,-1]
 gameDone: bool = False

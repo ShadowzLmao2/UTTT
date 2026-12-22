@@ -2,6 +2,23 @@
 
 Notes for later changes to `solve_game.py`. Newest first.
 
+## 2026-12-22: C solver (uttt.c)
+
+Kept:
+- Table look-ahead (`LOOK_AHEAD 65`): before searching, return if the table
+  already shows a move is good enough. 11% fewer positions on 34-40 open (~3%
+  faster), 13% fewer and ~10% faster on 40-42. C now searches fewer positions
+  than the Python fallback, so SCORES DIFFER from older records and from
+  devices without the C library. Set it to 0 to get the old counts back.
+- Table without locks (XOR check), popcount for depth: no measurable change.
+- Profile-guided build in `fast_solve.build()`: about 8% on a noisy machine.
+- Killers start at -1 in new threads (were 0).
+
+Rejected:
+- Bigger table (12M vs 3M entries): 5% fewer positions, slower.
+- Re-tuned ordering weights and new terms (block, dead board, history, second
+  killer, centre, corner), 178 combinations: 7% on training, 0% on new positions.
+
 ## 2026-12-21: precomputed moves, and a gentler full table
 
 1. `MOVES[mine << 9 | used]` holds each free square with its fixed score and
@@ -26,7 +43,7 @@ fewer positions and 11-16% SLOWER. Don't retry in pure Python.
 
 ## 2026-12-21: records keep a score (not a speed change)
 
-`hardest_records.txt` rows are now `open seconds code score` (old 3-column rows
+`hardest_positions_records.txt` rows are now `open seconds code score` (old 3-column rows
 still load). Score = positions searched. `retest_records.py` saves the new time
 and overwrites the score with the current solver's count.
 

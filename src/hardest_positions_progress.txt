@@ -1,0 +1,9 @@
+{
+ "order": "9-45",
+ "time": 1200.0,
+ "tries": null,
+ "index": 27,
+ "lap": 1,
+ "tried": 2027,
+ "spent": 767.6
+}

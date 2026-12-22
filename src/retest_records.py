@@ -1,4 +1,4 @@
-# Solves every position in hardest_records.txt again and compares the times.
+# Solves every position in hardest_positions_records.txt again and compares the times.
 # Each record is rewritten as soon as it is solved, with the new time (even if it
 # is shorter) and the new score (positions searched, the same on every device).
 #
@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 
 import solve_game as sg
-from hardest_solvable_position import keyboard, load_records, measure, moves_of, share_done, timing, write_records
+from hardest_positions import keyboard, load_records, measure, moves_of, share_done, timing, write_records
 
 
 class Quit(Exception):

@@ -69,19 +69,19 @@ The GUI keeps checking the other moves after it finds a win. To stop at the firs
 
 ### Records
 
-    python hardest_solvable_position.py 30                # search for hard positions until you press q
-    python hardest_solvable_position.py 30 --time 600     # stop after 10 minutes
-    python hardest_solvable_position.py 30 --tries 1000   # stop after solving 1000 positions
-    python hardest_solvable_position.py 30 --cores 6      # choose how many CPU cores
-    python hardest_solvable_position.py 30 --start CODE   # build on a position of your choice
-    python hardest_solvable_position.py 2-81 --time 60    # 60 seconds per number, then start over
-    python hardest_solvable_position.py                   # carry on where you stopped
+    python hardest_positions.py 30                # search for hard positions until you press q (n moves to the next number)
+    python hardest_positions.py 30 --time 600     # stop after 10 minutes
+    python hardest_positions.py 30 --tries 1000   # stop after solving 1000 positions
+    python hardest_positions.py 30 --cores 6      # choose how many CPU cores
+    python hardest_positions.py 30 --start CODE   # build on a position of your choice
+    python hardest_positions.py 2-81 --time 60    # 60 seconds per number, then start over
+    python hardest_positions.py                   # carry on where you stopped
     python shorten.py CODE                                # find a shorter code for a position
     python shorten.py --records                           # shorten all saved codes
 
 The number is how many squares are open. The hardest position is the one with the highest score (positions the solver searched), so luck with timing doesn't matter. It can't check every possible position: it samples them, mostly by changing hard ones, and learns which look promising. Rotated and mirrored copies of a position already tried are skipped. There is no time limit per position, and one still being solved when the search stops is dropped.
 
-The hardest position for each number is saved in `hardest_records.txt` and the second hardest in `hardest_second_records.txt`. A later search builds on the saved record.
+The hardest position for each number is saved in `hardest_positions_records.txt` and the second hardest in `hardest_positions_second_records.txt`. A later search builds on the saved record.
 
 Press q to stop a solve in analyze.py, the record search or a retest. Use Ctrl+C to stop benchmark.py.
 

@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -16,10 +17,40 @@ CHECK = ctypes.CFUNCTYPE(ctypes.c_int)
 
 
 def build() -> None:
+    # Builds twice: the first library records what the solver does while it solves
+    # some positions, and gcc uses that to optimize the second one.
     extra = ["-static"] if os.name == "nt" else ["-fPIC"]
-    subprocess.run(["gcc", "-O3", "-march=native", "-shared", "-pthread", "-DUTTT_LIB", *extra,
-                    os.path.join(HERE, "uttt.c"), "-o", LIBRARY], check=True)
+    command = ["gcc", "-O3", "-march=native", "-shared", "-pthread", "-DUTTT_LIB", *extra,
+               os.path.join(HERE, "uttt.c"), "-o", LIBRARY]
+    with tempfile.TemporaryDirectory() as profile:
+        try:
+            subprocess.run([*command, f"-fprofile-generate={profile}"], check=True)
+            print("Training for a few seconds...")
+            subprocess.run([sys.executable, os.path.abspath(__file__), "--train"], check=True, timeout=300)
+            if not any(name.endswith(".gcda") for _, _, names in os.walk(profile) for name in names):
+                raise OSError("the training run recorded nothing")
+            # partial training: code the run never reached (shorten) is still optimized
+            subprocess.run([*command, f"-fprofile-use={profile}", "-fprofile-partial-training"], check=True)
+        except (OSError, subprocess.SubprocessError) as problem:
+            print(f"Training failed ({problem}), building without it.")
+            subprocess.run(command, check=True)
     print("Built", LIBRARY)
+
+
+def train() -> None:
+    import random
+    import solve_game as sg
+    from game import Game
+    rng = random.Random(1)
+    wanted = [34] * 12 + [37] * 3
+    while wanted:
+        game = Game()
+        while not game.over and sg.playable_empties(game) > wanted[-1]:
+            game.play(*rng.choice([(b, c) for b in range(9) for c in range(9) if game.is_legal(b, c)]))
+        if not game.over:
+            wanted.pop()
+            sg.table.clear()
+            sg.solve_now(game)
 
 
 def install(sg) -> None:
@@ -131,6 +162,10 @@ def install(sg) -> None:
 
 
 if __name__ == "__main__":
+    if "--train" in sys.argv:
+        sys.dont_write_bytecode = True
+        train()
+        sys.exit()
     try:
         build()
     except (OSError, subprocess.CalledProcessError) as problem:

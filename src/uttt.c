@@ -10,6 +10,7 @@
 #include <time.h>
 #ifdef _MSC_VER
 #include <intrin.h>
+#define __builtin_popcountll(x) ((int)__popcnt64(x))
 static int low_bit(unsigned x) { unsigned long i; _BitScanForward(&i, x); return (int)i; }
 #else
 #define low_bit(x) __builtin_ctz(x)
@@ -33,21 +34,11 @@ static Sq SQUARES[512];                     // every square of a set of boards
 static Entry *table;
 static u64 buckets;                         // a power of 2, two entries in each
 // one of each per thread
-static __thread int killers[10];
+static __thread int killers[10] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 static __thread u64 nodes;
 static __thread int (*check)(void);         // returns nonzero to stop the search
 static __thread int stopped;
 static int abort_all;                       // set to stop every thread
-
-// threads share the table, so a bucket is locked while it is read or written
-#define LOCKS 65536
-static char locks[LOCKS];
-static inline char *lock(const Entry *e) {
-    char *l = &locks[((size_t)(e - table) >> 1) & (LOCKS - 1)];
-    while (__atomic_test_and_set(l, __ATOMIC_ACQUIRE)) {}
-    return l;
-}
-static inline void unlock(char *l) { __atomic_clear(l, __ATOMIC_RELEASE); }
 
 static inline int board_of(Sq s, int b) {
     return (int)((b < 7 ? s.lo >> 9 * b : s.hi >> 9 * (b - 7)) & FULL);
@@ -83,21 +74,74 @@ static void init_tables(void) {
 #define USED (1ULL << 40)
 #define DEPTH(c) ((int)((c) >> 52))
 
+// Threads share the table without locks: a and b are saved XORed with c, so an
+// entry that another thread was half way through writing fails the key test.
+#define LOAD(x) __atomic_load_n(&(x), __ATOMIC_RELAXED)
+#define SAVE(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELAXED)
+static inline Entry get_entry(const Entry *e) {
+    u64 c = LOAD(e->c);
+    Entry r = {LOAD(e->a) ^ c, LOAD(e->b) ^ c, c};
+    return r;
+}
+static inline void put_entry(Entry *e, Entry n) {
+    SAVE(e->a, n.a ^ n.c);
+    SAVE(e->b, n.b ^ n.c);
+    SAVE(e->c, n.c);
+}
+
 static inline void store(Entry *e, u64 a, u64 b, u64 c, int low, int high, int move, int depth) {
     Entry n = {a, b, c | USED | (u64)(low + 1) << 41 | (u64)(high + 1) << 43
                      | (u64)(move + 1) << 45 | (u64)depth << 52};
-    char *l = lock(e);
-    if (e[0].a == a && e[0].b == b && (e[0].c & KEY_MASK) == c) e[0] = n;
-    else if (e[1].a == a && e[1].b == b && (e[1].c & KEY_MASK) == c) e[1] = n;
+    Entry x = get_entry(&e[0]), y = get_entry(&e[1]);
+    if (x.a == a && x.b == b && (x.c & KEY_MASK) == c) put_entry(&e[0], n);
+    else if (y.a == a && y.b == b && (y.c & KEY_MASK) == c) put_entry(&e[1], n);
     // the first slot keeps the bigger subtree (fewer squares filled)
-    else if (!(e[0].c & USED) || depth <= DEPTH(e[0].c)) { e[1] = e[0]; e[0] = n; }
-    else e[1] = n;
-    unlock(l);
+    else if (!(x.c & USED) || depth <= DEPTH(x.c)) { put_entry(&e[1], x); put_entry(&e[0], n); }
+    else put_entry(&e[1], n);
 }
 
 // for the progress bar: which move each of the top levels of the tree is on
 #define LEVELS 8
 static __thread int ply, at_move[LEVELS], move_count[LEVELS], root_beta;
+
+// look ahead in the table only with this few squares filled (0 turns it off)
+#define LOOK_AHEAD 65
+// True if the table already shows that `move` is worth at least beta.
+static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, int their_won,
+                      int closed, int move, int beta) {
+    int b = move / 9, c = move % 9, bit = 1 << b;
+    add_bits(&mine, b, 1ULL << c);
+    int m = board_of(mine, b), t = board_of(theirs, b);
+    if (WINS[m]) {
+        closed |= bit; their_dead |= bit;
+        add_bits(&mine, b, FULL);
+        if (b < 7) theirs.lo &= ~((u64)FULL << 9 * b);
+        else theirs.hi &= ~((u64)FULL << 9 * (b - 7));
+    } else if ((m | t) == FULL) {
+        closed |= bit; my_dead |= bit; their_dead |= bit;
+        add_bits(&mine, b, FULL);
+        add_bits(&theirs, b, FULL);
+    } else if (!WINS[FULL & ~m]) their_dead |= bit;
+    if (!WINS[FULL & ~my_dead] && !WINS[FULL & ~their_dead]) return 0 >= beta;
+    int useless = my_dead & their_dead & ~closed;
+    if (useless) {
+        u64 lo = (mine.lo | theirs.lo) & SQUARES[useless].lo, hi = (mine.hi | theirs.hi) & SQUARES[useless].hi;
+        mine.lo |= lo; mine.hi |= hi; theirs.lo |= lo; theirs.hi |= hi;
+    }
+    int target = closed >> c & 1 ? -1 : c;
+    u64 a = theirs.lo, b_key = mine.lo;     // the child is seen from the opponent
+    u64 c_key = theirs.hi | mine.hi << 18 | (u64)(target + 1) << 36;
+    u64 h = a * 0x9E3779B97F4A7C15ULL;
+    h = (h ^ h >> 29 ^ b_key) * 0xBF58476D1CE4E5B9ULL;
+    h = (h ^ h >> 32 ^ c_key) * 0x94D049BB133111EBULL;
+    Entry *e = table + 2 * ((h ^ h >> 31) & (buckets - 1));
+    for (int i = 0; i < 2; i++) {
+        Entry x = get_entry(&e[i]);
+        if (x.a == a && x.b == b_key && (x.c & USED) && (x.c & KEY_MASK) == c_key)
+            return -((int)(x.c >> 43 & 3) - 1) >= beta;
+    }
+    return 0;
+}
 
 // 1 (win), 0 (draw) or -1 (loss) for the side to move, within alpha..beta.
 static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, int their_won,
@@ -130,13 +174,13 @@ static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, i
 
     int low = -1, high = 1, first = -1;
     u64 found = 0;
-    char *l = lock(e);
-    for (int i = 0; i < 2; i++)
-        if (e[i].a == a && e[i].b == b_key && (e[i].c & USED) && (e[i].c & KEY_MASK) == c_key) {
-            found = e[i].c;
+    for (int i = 0; i < 2; i++) {
+        Entry x = get_entry(&e[i]);
+        if (x.a == a && x.b == b_key && (x.c & USED) && (x.c & KEY_MASK) == c_key) {
+            found = x.c;
             break;
         }
-    unlock(l);
+    }
     if (found) {
         low = (int)(found >> 41 & 3) - 1;
         high = (int)(found >> 43 & 3) - 1;
@@ -147,13 +191,13 @@ static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, i
     }
 
     // squares where the opponent could win the whole game with their next move
-    int threat[9] = {0}, threat_boards = 0, depth = 0;
+    int threat[9] = {0}, threat_boards = 0;
+    int depth = __builtin_popcountll(taken.lo) + __builtin_popcountll(taken.hi);   // squares filled
     for (int m = COMPLETES[their_won] & ~closed; m; m &= m - 1) {
         int b = low_bit(m);
         threat[b] = COMPLETES[board_of(theirs, b)] & ~board_of(taken, b);
         if (threat[b]) threat_boards |= 1 << b;
     }
-    for (int b = 0; b < 9; b++) depth += FILLED[board_of(taken, b)];
 
     // score the moves, leaving out those that let the opponent win at once
     int finishing = COMPLETES[my_won], last = killers[target + 1], count = 0;
@@ -202,6 +246,15 @@ static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, i
         return -1;
     }
 
+    if (depth <= LOOK_AHEAD)
+        for (int i = 0; i < count; i++) {
+            int move = scored[i] & 127;
+            if (known_good(mine, theirs, my_dead, their_dead, my_won, their_won, closed, move, beta)) {
+                store(e, a, b_key, c_key, beta, high, move, depth);
+                if (root_move) *root_move = move;
+                return beta;
+            }
+        }
     int at = low > alpha ? low : alpha, best = -2, best_move = -1;
     for (int i = 0; i < count; i++) {
         int move = scored[i] & 127, b = move / 9, c = move % 9, bit = 1 << b;

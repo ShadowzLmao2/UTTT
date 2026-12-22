@@ -4,7 +4,7 @@ import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 import functions
 from functions import drawGrid, isBoardOpen, openMove, takeMove
-from import_game import askForBoardState
+from functions import askForBoardState
 from config import ask_to_import
 
 def main() -> None:

@@ -21,10 +21,88 @@ import pickle
 import time
 from itertools import islice
 
-import pos_store
 import solve_game as sg
 from analyze import from_moves
 from game import Game, Move
+
+# ---- position storage: packs a position, its result and best move into 18 bytes ----
+# The player to move is stored as X, so loaded positions always have X to move.
+
+SIZE: int = 18
+CLOSED: int = 3 ** 9      # codes after the open boards: mine, theirs, drawn
+
+
+def pack(game: Game, result: int, move: Move) -> bytes:
+    me: int = game.player
+    n: int = 0
+    for b in range(9):
+        if game.closed >> b & 1:
+            code = CLOSED + (0 if game.won[me] >> b & 1 else 1 if game.won[1 - me] >> b & 1 else 2)
+        else:
+            code = sum(((game.marks[me][b] >> c & 1) + 2 * (game.marks[1 - me][b] >> c & 1)) * 3 ** c
+                       for c in range(9))
+        n = n * (CLOSED + 3) + code
+    n = n * 10 + (9 if game.target is None else game.target)
+    n = n * 3 + result + 1
+    n = n * 81 + move[0] * 9 + move[1]
+    return n.to_bytes(SIZE, "little")
+
+
+def unpack(data: bytes) -> tuple[Game, int, Move]:
+    n: int = int.from_bytes(data, "little")
+    n, move = divmod(n, 81)
+    n, result = divmod(n, 3)
+    n, target = divmod(n, 10)
+    game: Game = Game()
+    game.target = None if target == 9 else target
+    for b in reversed(range(9)):
+        n, code = divmod(n, CLOSED + 3)
+        if code >= CLOSED:
+            game.closed |= 1 << b
+            if code < CLOSED + 2:
+                game.won[code - CLOSED] |= 1 << b
+        else:
+            for c in range(9):
+                code, mark = divmod(code, 3)
+                if mark:
+                    game.marks[mark - 1][b] |= 1 << c
+    return game, result - 1, divmod(move, 9)
+
+
+# ---- smallest files: sort, keep only the differences, then compress ----
+
+def write_positions(path: str, records: list[bytes]) -> None:
+    # Replaces the file with these pack() records. Their order is not kept.
+    out: bytearray = bytearray()
+    last: int = 0
+    for n in sorted({int.from_bytes(r, "little") for r in records}):
+        gap: int = n - last
+        last = n
+        while gap >= 128:       # 7 bits per byte, high bit = more to come
+            out.append(gap & 127 | 128)
+            gap >>= 7
+        out.append(gap)
+    with open(path + ".tmp", "wb") as file:
+        file.write(lzma.compress(bytes(out), preset=9))
+    os.replace(path + ".tmp", path)     # a crash can't leave half a file
+
+
+def read_positions(path: str) -> list[bytes]:
+    with open(path, "rb") as file:
+        data: bytes = lzma.decompress(file.read())
+    records: list[bytes] = []
+    n = gap = shift = 0
+    for byte in data:
+        gap |= (byte & 127) << shift
+        shift += 7
+        if byte < 128:
+            n += gap
+            records.append(n.to_bytes(SIZE, "little"))
+            gap = shift = 0
+    return records
+
+
+# ---- the proof search ----
 
 BOOK: str = "book.xz"
 PROGRESS: str = "progress.xz"
@@ -44,7 +122,7 @@ def canonical(game: Game) -> tuple[int, int]:
     codes: list[int] = []
     for b in range(9):
         if game.closed >> b & 1:
-            codes.append(pos_store.CLOSED + (0 if game.won[me] >> b & 1 else 1 if game.won[1 - me] >> b & 1 else 2))
+            codes.append(CLOSED + (0 if game.won[me] >> b & 1 else 1 if game.won[1 - me] >> b & 1 else 2))
         else:
             codes.append(-1)
     best: int = -1
@@ -56,7 +134,7 @@ def canonical(game: Game) -> tuple[int, int]:
             code = codes[b]
             if code < 0:
                 code = TERNARY[image[mine[b]]] + 2 * TERNARY[image[theirs[b]]]
-            n = n * (pos_store.CLOSED + 3) + code
+            n = n * (CLOSED + 3) + code
         n = n * 10 + (9 if game.target is None else perm[game.target])
         if best < 0 or n < best:
             best, symmetry = n, s
@@ -87,7 +165,7 @@ def lookup(game: Game) -> Move | None:
 
 def save() -> None:
     global saved_at
-    pos_store.save(BOOK, [(code * 81 + move).to_bytes(pos_store.SIZE, "little") for code, move in book.items()])
+    write_positions(BOOK, [(code * 81 + move).to_bytes(SIZE, "little") for code, move in book.items()])
     with lzma.open(PROGRESS + ".tmp", "wb", preset=1) as file:
         pickle.dump(table, file)
     os.replace(PROGRESS + ".tmp", PROGRESS)
@@ -96,7 +174,7 @@ def save() -> None:
 
 def load() -> None:
     if os.path.exists(BOOK):
-        for record in pos_store.load(BOOK):
+        for record in read_positions(BOOK):
             code, move = divmod(int.from_bytes(record, "little"), 81)
             book[code] = move
     if os.path.exists(PROGRESS):
@@ -171,7 +249,7 @@ def search(game: Game, attacking: bool, leaf: int, proof_limit: int, disproof_li
 
 
 def run(game: Game, leaf: int) -> None:
-    import hardest_solvable_position as hardest     # for its q key reader
+    import hardest_positions as hardest     # for its q key reader
     key: int = canonical(game)[0] * 2 + 1
     plain = sg.check_in
     shown: float = 0.0
