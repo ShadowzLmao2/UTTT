@@ -21,7 +21,7 @@ def build() -> None:
     # Builds twice: the first library records what the solver does while it solves
     # some positions, and gcc uses that to optimize the second one.
     extra = ["-static"] if os.name == "nt" else ["-fPIC"]
-    command = ["gcc", "-O3", "-march=native", "-shared", "-pthread", "-DUTTT_LIB", *extra,
+    command = ["gcc", "-O3", "-march=native", "-s", "-shared", "-pthread", "-DUTTT_LIB", *extra,
                os.path.join(HERE, "uttt.c")]
     with tempfile.TemporaryDirectory() as folder:
         # Build inside the temporary folder, so gcc puts its recording right there.
@@ -157,8 +157,8 @@ def install(sg) -> None:
         if not answer or answer[0] == -2:
             raise MemoryError("no room for the table")
         total = sum(bin(m).count("1") for player in marks for m in player)
-        found = [divmod(move, 9) for move in moves[:total]] if answer[0] == 1 else None
-        return found, answer[0] != -1
+        found = [divmod(move, 9) for move in moves[:total]] if answer[0] in (1, 2) else None
+        return found, answer[0] in (0, 1)     # 2: shorter, maybe not the shortest
 
     if hasattr(lib, "uttt_candidates"):
         ints = ctypes.POINTER(i)

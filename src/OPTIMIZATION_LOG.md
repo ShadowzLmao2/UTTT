@@ -2,6 +2,85 @@
 
 Notes for later changes to `solve_game.py`. Newest first.
 
+## 2026-12-22: shorten searches from both ends (uttt.c, fast_solve.py), kept
+
+It only tried lengths from the shortest upwards, so running out of time gave
+nothing. It now alternates between that and "one digit under the best so far",
+keeps the best found, and can still prove it is the shortest.
+
+1 s per code: 150 long random games went from 93 to 108 characters saved (58 to
+68 codes shortened); 67 record codes unchanged at 30. Checked against exhaustive
+search on small positions. `uttt_shorten` now returns 2 for "shorter, not proven
+shortest", so rebuild with `python build.py`. The Python fallback is unchanged.
+
+## 2026-12-22: shorten, piece-counting bound (not kept on its own)
+
+`place()` lower bound also counted the separate pieces of the remaining-move
+graph, and rejected open boards left with arrivals nothing can follow. Correct
+(478 small positions against exhaustive search) but no gain at 1 s per code on
+67 record codes + 150 long random games: 121 characters saved (30 + 91) against
+123 (30 + 93) before. Re-test together with a new search order.
+
+## 2026-12-22: 16-byte dead-end entries for shorten (uttt.c), kept
+
+`shorten.py`'s table of dead ends now stores the same fingerprint as the solver's
+table: 24 to 16 bytes, 50 MB to 34 MB.
+
+150 random games, 0.5 s each: same answers and codes, 9 out of time both ways,
+4.95 s to 4.82 s (no real speed change). The same vanishingly small chance of a
+false match applies, which could wrongly call a code the shortest.
+
+## 2026-12-22: 32-byte lookahead entries (uttt.c), kept
+
+`lookahead.py`'s table stored low, high, move and tag as four ints. They are now
+packed into one 64-bit word, and the key is still stored exactly. 40 to 32 bytes
+per entry: the table drops from 168 MB to 134 MB.
+
+60 random positions at depth 10-11: identical values. 16.0 s to 14.9 s in one run
+(too few runs to claim a speed gain).
+
+## 2026-12-22: strip the built library (fast_solve.py), kept
+
+`build()` now passes `-s`, which drops debug symbols. Exports are unchanged (9).
+A MinGW build here went from 313 KB to 67 KB (your `uttt.dll` is 152 KB, built
+by a newer gcc, so its saving will differ). No effect on speed.
+
+## 2026-12-22: buckets aligned to cache lines (uttt.c), kept
+
+With 16-byte entries a bucket is 32 bytes, but `calloc` could start the table
+half way through such a slot, so that some buckets spanned two cache lines. The
+table now starts on a 64-byte boundary.
+
+- Four alternated runs (GCC, 7 record positions): before 38.5, 32.8, 32.1, 31.1 s;
+  after 30.6, 30.3, 29.7, 29.6 s. About 5-8% faster; the machine is noisy.
+- Same positions searched and results.
+
+## 2026-12-22: 16-byte table entries (uttt.c), kept
+
+Entries stored the whole key (24 bytes). Now they store a fingerprint of it
+(104 bits from two hashes) plus the result: 16 bytes. At `MAX_TABLE = 3_000_000`
+the C table drops from 101 MB to 67 MB per process.
+
+- Same bucket index and replacement rule: same positions searched (171,550,310)
+  and results on 7 record positions. No measurable speed change (35.2 s, 35.3 s).
+- `test_solve.py` passes (500 positions against brute force).
+- Trade-off: the table no longer proves a match exactly. A false match needs two
+  different positions to agree on about 104 bits, which is vanishingly unlikely.
+
+## 2026-12-22: thread-local data passed as a pointer (uttt.c), kept
+
+MinGW emulates `__thread` with a call to `__emutls_get_address`, and the Windows
+DLL used it at every position. The search's per-thread data is now one struct,
+looked up once per search and passed to `search()`.
+
+Measured on 7 record positions (23-32 open), Claude's 1-core Linux machine:
+
+- Clang with `-femulated-tls` (stands in for Windows): 41.9 s to 37.2 s (11% less).
+- GCC, normal thread-locals: 34.1 s to 33.6 s (within noise).
+- Same positions searched (171,550,310) and same results, so scores are unchanged.
+
+Not timed on real Windows. Rebuild with `python build.py`.
+
 ## 2026-12-22: C solver (uttt.c)
 
 Kept:

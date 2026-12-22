@@ -30,6 +30,7 @@
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 import argparse
+import hashlib
 import json
 import math
 import multiprocessing
@@ -271,7 +272,91 @@ def core_bars(shared) -> list[str]:
     return lines
 
 
+# ---- the score ----
+# score = positions searched x the code's cost per position. It is the estimated
+# solve time in microseconds on a standard computer. Lower means better code.
+# The position count is exact. The cost per position is measured ONCE for each
+# version of the code and saved, so the same code always gives the same score.
+SPEED: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_positions_speed.txt")
+STANDARD_SECONDS: float = 0.05     # reference_loop() on the standard computer
+_factor: float = 0.0
+
+
+def code_version() -> str:
+    # Changes when the solver does.
+    here: str = os.path.dirname(os.path.abspath(__file__))
+    digest = hashlib.sha256(b"C" if sg.shared else b"Python")
+    names: list[str] = ["solve_game.py"]
+    if sg.shared:
+        names += ["uttt.c", "fast_solve.py", "uttt.dll" if os.name == "nt" else "uttt.so"]
+    for name in names:
+        path: str = os.path.join(here, name)
+        if os.path.exists(path):
+            with open(path, "rb") as file:
+                digest.update(file.read())
+    return digest.hexdigest()[:16]
+
+
+def reference_loop() -> None:
+    # Fixed work that never changes, to allow for how fast this computer is.
+    x: int = 1
+    cells: list[int] = [0] * 65536
+    for _ in range(300_000):
+        x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+        cells[x >> 15] ^= x
+
+
+def measure_speed() -> float:
+    # Microseconds (on the standard computer) per position searched.
+    print("Measuring the speed of this version of the solver (done once)...", flush=True)
+    rng: random.Random = random.Random(1)
+    wanted: list[int] = [34] * 8 + [37] * 3 if sg.shared else [28] * 8
+    games: list[Game] = []
+    while wanted:
+        game: Game = Game()
+        while not game.over and sg.playable_empties(game) > wanted[-1]:
+            game.play(*rng.choice([(b, c) for b in range(9) for c in range(9) if game.is_legal(b, c)]))
+        if not game.over:
+            wanted.pop()
+            games.append(game)
+    solver: float = float("inf")
+    standard: float = float("inf")
+    # the fastest of several rounds, as anything slower was interrupted by something
+    for _ in range(9):
+        start: float = time.perf_counter()
+        reference_loop()
+        standard = min(standard, time.perf_counter() - start)
+        sg.nodes = 0
+        seconds: float = 0.0
+        for game in games:
+            sg.table.clear()
+            start = time.perf_counter()
+            sg.solve_now(game)
+            seconds += time.perf_counter() - start
+        solver = min(solver, seconds / sg.nodes)
+    sg.table.clear()
+    sg.nodes = 0
+    return solver * 1e6 * STANDARD_SECONDS / standard
+
+
+def factor() -> float:
+    global _factor
+    if not _factor:
+        version: str = code_version()
+        saved: dict[str, float] = {}
+        if os.path.exists(SPEED):
+            with open(SPEED) as file:
+                saved = {parts[0]: float(parts[1]) for parts in map(str.split, file) if len(parts) == 2}
+        if version not in saved:
+            saved[version] = float(f"{measure_speed():.6g}")
+            with open(SPEED, "w") as file:
+                file.writelines(f"{key} {value}\n" for key, value in saved.items())
+        _factor = saved[version]
+    return _factor
+
+
 def measure(moves: list[Move]) -> tuple[list[Move], float, int]:
+    rate: float = factor()      # before solving, as measuring uses the solver
     # Runs in a worker. Solve one position and report its time and score.
     sg.table.clear()
     sg.nodes = 0
@@ -283,7 +368,7 @@ def measure(moves: list[Move]) -> tuple[list[Move], float, int]:
     seconds: float = time.perf_counter() - start
     if progress:
         progress[slot] = 0
-    return moves, seconds, sg.nodes
+    return moves, seconds, max(1, round(sg.nodes * rate))
 
 
 def load_records(path: str = RECORDS) -> dict[int, list[str]]:
@@ -292,11 +377,15 @@ def load_records(path: str = RECORDS) -> dict[int, list[str]]:
     records: dict[int, list[str]] = {}
     if os.path.exists(path):
         score_first: bool = False       # older files put the code before the score
+        used: float = 1.0               # their speed; 1 = scores are plain position counts
         with open(path) as file:
             for line in file:
                 parts: list[str] = line.split()
                 if "code" in parts:
                     score_first = parts[-1] == "code"
+                for part in parts:
+                    if part.startswith("score@"):
+                        used = float(part[6:])
                 if len(parts) not in (3, 4) or not parts[0].isdigit():
                     continue
                 if score_first and len(parts) == 4:
@@ -304,6 +393,9 @@ def load_records(path: str = RECORDS) -> dict[int, list[str]]:
                     parts = [number, seconds, code]
                     if score != "-":
                         parts.append(score.replace(",", ""))
+                if len(parts) == 4:     # restate the score at this code's speed
+                    stored: float = float(parts[3].replace(",", ""))
+                    parts[3] = str(max(1, round(stored * factor() / used)))
                 records[int(parts[0])] = parts
     return records
 
@@ -346,7 +438,7 @@ def save_record(empties: int, seconds: float, code: str, score: int) -> None:
 def write_records(records: dict[int, list[str]], path: str = RECORDS) -> None:
     # Columns are lined up, with the code last because its length varies.
     with open(path + ".tmp", "w") as file:       # then swap, so a crash loses nothing
-        file.write(f"{'open':>4}  {'seconds':>9}  {'score':>13}  code\n")
+        file.write(f"{'open':>4}  {'seconds':>9}  {f'score@{factor()}':>13}  code\n")
         for number in sorted(records):
             row: list[str] = records[number]
             score: str = f"{int(row[3]):,}" if len(row) > 3 else "-"
@@ -655,6 +747,7 @@ def main() -> None:
     parser.add_argument("--tries", type=int, help="stop after solving this many positions (for each number)")
     parser.add_argument("--restart", action="store_true", help="go back to the start of the list")
     args: argparse.Namespace = parser.parse_args()
+    factor()    # measure now if needed, while no workers are competing for the CPU
     if args.cores < 1:
         parser.error("--cores must be above 0")
     if args.time is not None and args.time <= 0:

@@ -28,15 +28,17 @@ class Stop(Exception):
     pass
 
 
-def shorten(code: str, seconds: float = 60) -> tuple[str, bool]:
+def shorten(code: str, seconds: float = 60, position: Game | None = None) -> tuple[str, bool]:
     # The shortest code found, and whether it is proven to be the shortest.
     #
     # Think of a move as an arrow from the board it is on to the board it sends
     # the opponent to. An X arrow into a board should be followed by an O arrow
     # out of it (and the other way round). Every arrow with nothing to follow
     # costs a board digit, which shows early that a move order cannot work.
+    # Or give a `position` instead of a code: the result is then a code that
+    # reaches it, or "" if none was found.
     code = "".join(code.split())
-    goal: Game = from_moves(code)
+    goal: Game = from_moves(code) if position is None else position
     # marks still to place for X and O, one bit per square (board * 9 + cell)
     left: list[int] = [sum(goal.marks[p][b] << 9 * b for b in range(9)) for p in (0, 1)]
     total: int = bin(left[0]).count("1") + bin(left[1]).count("1")
@@ -55,7 +57,7 @@ def shorten(code: str, seconds: float = 60) -> tuple[str, bool]:
 
     if sg.fast_shorten:     # the same search in C, much quicker
         found, proven = sg.fast_shorten(goal.marks, -1 if goal.target is None else goal.target,
-                                        len(code) - total, seconds)
+                                        len(code) - total if position is None else total, seconds)
         return (code if found is None else sg.encode(Game(), found)), proven
 
     failed: dict[tuple[int, int, int], int] = {}    # position -> budget that was not enough
@@ -148,7 +150,8 @@ def shorten(code: str, seconds: float = 60) -> tuple[str, bool]:
         failed[key] = budget
         return False
 
-    limit: int = len(code) - total      # board digits in the code given
+    # board digits in the code given, or any number of them for a position
+    limit: int = len(code) - total if position is None else total + 1
     budget: int = max(short, 1) if total else 0     # no code can use fewer than this
     attempt: float = 2000
     # Bottom up: try the fewest board digits first and allow one more each time

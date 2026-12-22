@@ -25,19 +25,19 @@ static int low_bit(unsigned x) { unsigned long i; _BitScanForward(&i, x); return
 typedef uint64_t u64;
 // 81 squares (board * 9 + cell): boards 0-6 in lo, boards 7-8 in hi
 typedef struct { u64 lo, hi; } Sq;
-typedef struct { u64 a, b, c; } Entry;      // c = rest of the key, plus the result
+// A position is remembered by a fingerprint, not in full: 104 bits of hashes, so
+// two positions being taken for each other is far less likely than a hardware
+// fault. check is the first hash; data is the result plus 40 bits of the second.
+typedef struct { u64 check, data; } Entry;
+typedef struct { u64 h, extra; } Print;
 
 static uint8_t WINS[512], FILLED[512];
 static uint16_t COMPLETES[512], TWOS[512 * 512];
 static Sq SQUARES[512];                     // every square of a set of boards
 
 static Entry *table;
+static void *table_memory;                   // what table points into, for free()
 static u64 buckets;                         // a power of 2, two entries in each
-// one of each per thread
-static __thread int killers[10] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
-static __thread u64 nodes;
-static __thread int (*check)(void);         // returns nonzero to stop the search
-static __thread int stopped;
 static int abort_all;                       // set to stop every thread
 
 static inline int board_of(Sq s, int b) {
@@ -74,35 +74,58 @@ static void init_tables(void) {
 #define USED (1ULL << 40)
 #define DEPTH(c) ((int)((c) >> 52))
 
-// Threads share the table without locks: a and b are saved XORed with c, so an
-// entry that another thread was half way through writing fails the key test.
+// The fingerprint of a key (at most 166 bits). h also picks the bucket.
+static inline Print fingerprint(u64 a, u64 b, u64 c) {
+    u64 h = a * 0x9E3779B97F4A7C15ULL;
+    h = (h ^ h >> 29 ^ b) * 0xBF58476D1CE4E5B9ULL;
+    h = (h ^ h >> 32 ^ c) * 0x94D049BB133111EBULL;
+    u64 g = a * 0xD6E8FEB86659FD93ULL ^ (b ^ b >> 31) * 0xA0761D6478BD642FULL
+            ^ (c ^ c >> 27) * 0xE7037ED1A0B428DBULL;
+    Print f = {h ^ h >> 31, (g ^ g >> 29) >> 24};
+    return f;
+}
+
+// Threads share the table without locks: check is saved XORed with data, so an
+// entry that another thread was half way through writing fails the test.
 #define LOAD(x) __atomic_load_n(&(x), __ATOMIC_RELAXED)
 #define SAVE(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELAXED)
 static inline Entry get_entry(const Entry *e) {
-    u64 c = LOAD(e->c);
-    Entry r = {LOAD(e->a) ^ c, LOAD(e->b) ^ c, c};
+    u64 data = LOAD(e->data);
+    Entry r = {LOAD(e->check) ^ data, data};
     return r;
 }
 static inline void put_entry(Entry *e, Entry n) {
-    SAVE(e->a, n.a ^ n.c);
-    SAVE(e->b, n.b ^ n.c);
-    SAVE(e->c, n.c);
+    SAVE(e->check, n.check ^ n.data);
+    SAVE(e->data, n.data);
+}
+static inline int same(Entry x, Print f) {
+    return x.check == f.h && (x.data & USED) && (x.data & KEY_MASK) == f.extra;
 }
 
-static inline void store(Entry *e, u64 a, u64 b, u64 c, int low, int high, int move, int depth) {
-    Entry n = {a, b, c | USED | (u64)(low + 1) << 41 | (u64)(high + 1) << 43
-                     | (u64)(move + 1) << 45 | (u64)depth << 52};
+static inline void store(Entry *e, Print f, int low, int high, int move, int depth) {
+    Entry n = {f.h, f.extra | USED | (u64)(low + 1) << 41 | (u64)(high + 1) << 43
+                    | (u64)(move + 1) << 45 | (u64)depth << 52};
     Entry x = get_entry(&e[0]), y = get_entry(&e[1]);
-    if (x.a == a && x.b == b && (x.c & KEY_MASK) == c) put_entry(&e[0], n);
-    else if (y.a == a && y.b == b && (y.c & KEY_MASK) == c) put_entry(&e[1], n);
+    if (same(x, f)) put_entry(&e[0], n);
+    else if (same(y, f)) put_entry(&e[1], n);
     // the first slot keeps the bigger subtree (fewer squares filled)
-    else if (!(x.c & USED) || depth <= DEPTH(x.c)) { put_entry(&e[1], x); put_entry(&e[0], n); }
+    else if (!(x.data & USED) || depth <= DEPTH(x.data)) { put_entry(&e[1], x); put_entry(&e[0], n); }
     else put_entry(&e[1], n);
 }
 
 // for the progress bar: which move each of the top levels of the tree is on
 #define LEVELS 8
-static __thread int ply, at_move[LEVELS], move_count[LEVELS], root_beta;
+
+// What one thread's search keeps to itself. search() is handed a pointer to it:
+// Windows gcc emulates thread-local variables with a function call on every use,
+// which was costing time at every position.
+typedef struct {
+    u64 nodes;
+    int (*check)(void);         // returns nonzero to stop the search
+    int stopped, ply, root_beta, killers[10];
+    int at_move[LEVELS], move_count[LEVELS];
+} Thread;
+static __thread Thread thread = {.killers = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1}};
 
 // look ahead in the table only with this few squares filled (0 turns it off)
 #define LOOK_AHEAD 65
@@ -131,25 +154,22 @@ static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int my_wo
     int target = closed >> c & 1 ? -1 : c;
     u64 a = theirs.lo, b_key = mine.lo;     // the child is seen from the opponent
     u64 c_key = theirs.hi | mine.hi << 18 | (u64)(target + 1) << 36;
-    u64 h = a * 0x9E3779B97F4A7C15ULL;
-    h = (h ^ h >> 29 ^ b_key) * 0xBF58476D1CE4E5B9ULL;
-    h = (h ^ h >> 32 ^ c_key) * 0x94D049BB133111EBULL;
-    Entry *e = table + 2 * ((h ^ h >> 31) & (buckets - 1));
+    Print f = fingerprint(a, b_key, c_key);
+    Entry *e = table + 2 * (f.h & (buckets - 1));
     for (int i = 0; i < 2; i++) {
         Entry x = get_entry(&e[i]);
-        if (x.a == a && x.b == b_key && (x.c & USED) && (x.c & KEY_MASK) == c_key)
-            return -((int)(x.c >> 43 & 3) - 1) >= beta;
+        if (same(x, f)) return -((int)(x.data >> 43 & 3) - 1) >= beta;
     }
     return 0;
 }
 
 // 1 (win), 0 (draw) or -1 (loss) for the side to move, within alpha..beta.
-static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, int their_won,
+static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, int their_won,
                   int closed, int target, int alpha, int beta, int *root_move) {
-    nodes++;
-    if (!(nodes & 0xFFFF)
-        && (__atomic_load_n(&abort_all, __ATOMIC_RELAXED) || (check && check()))) stopped = 1;
-    if (stopped) return 0;
+    th->nodes++;
+    if (!(th->nodes & 0xFFFF)
+        && (__atomic_load_n(&abort_all, __ATOMIC_RELAXED) || (th->check && th->check()))) th->stopped = 1;
+    if (th->stopped) return 0;
     if (closed == FULL) return 0;
 
     // Can each side still get three boards in a row?
@@ -167,17 +187,15 @@ static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, i
     }
     u64 a = k_mine.lo, b_key = k_theirs.lo;
     u64 c_key = k_mine.hi | k_theirs.hi << 18 | (u64)(target + 1) << 36;
-    u64 h = a * 0x9E3779B97F4A7C15ULL;
-    h = (h ^ h >> 29 ^ b_key) * 0xBF58476D1CE4E5B9ULL;
-    h = (h ^ h >> 32 ^ c_key) * 0x94D049BB133111EBULL;
-    Entry *e = table + 2 * ((h ^ h >> 31) & (buckets - 1));
+    Print f = fingerprint(a, b_key, c_key);
+    Entry *e = table + 2 * (f.h & (buckets - 1));
 
     int low = -1, high = 1, first = -1;
     u64 found = 0;
     for (int i = 0; i < 2; i++) {
         Entry x = get_entry(&e[i]);
-        if (x.a == a && x.b == b_key && (x.c & USED) && (x.c & KEY_MASK) == c_key) {
-            found = x.c;
+        if (same(x, f)) {
+            found = x.data;
             break;
         }
     }
@@ -200,7 +218,7 @@ static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, i
     }
 
     // score the moves, leaving out those that let the opponent win at once
-    int finishing = COMPLETES[my_won], last = killers[target + 1], count = 0;
+    int finishing = COMPLETES[my_won], last = th->killers[target + 1], count = 0;
     int scored[81];
     for (int boards = target < 0 ? FULL & ~closed : 1 << target; boards; boards &= boards - 1) {
         int b = low_bit(boards);
@@ -209,7 +227,7 @@ static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, i
             int w = COMPLETES[m] & ~used;
             if (w) {
                 int move = b * 9 + low_bit(w);
-                store(e, a, b_key, c_key, 1, 1, move, depth);
+                store(e, f, 1, 1, move, depth);
                 if (root_move) *root_move = move;
                 return 1;
             }
@@ -242,7 +260,7 @@ static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, i
         }
     }
     if (!count) {       // every move loses
-        store(e, a, b_key, c_key, -1, -1, -1, depth);
+        store(e, f, -1, -1, -1, depth);
         return -1;
     }
 
@@ -250,7 +268,7 @@ static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, i
         for (int i = 0; i < count; i++) {
             int move = scored[i] & 127;
             if (known_good(mine, theirs, my_dead, their_dead, my_won, their_won, closed, move, beta)) {
-                store(e, a, b_key, c_key, beta, high, move, depth);
+                store(e, f, beta, high, move, depth);
                 if (root_move) *root_move = move;
                 return beta;
             }
@@ -274,18 +292,18 @@ static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, i
         } else if (!WINS[FULL & ~m]) {
             other_dead |= bit;
         }
-        int value = 0, level = ply++;
-        if (level < LEVELS) { at_move[level] = i; move_count[level] = count; }
+        int value = 0, level = th->ply++;
+        if (level < LEVELS) { th->at_move[level] = i; th->move_count[level] = count; }
         if (WINS[FULL & ~dead] || WINS[FULL & ~other_dead])
-            value = -search(nt, nm, other_dead, dead, their_won, new_won, new_closed,
+            value = -search(th, nt, nm, other_dead, dead, their_won, new_won, new_closed,
                             new_closed >> c & 1 ? -1 : c, -beta, -at, NULL);
-        ply = level;
-        if (stopped) return 0;      // don't store half-finished results
+        th->ply = level;
+        if (th->stopped) return 0;      // don't store half-finished results
         if (value > best) {
             best = value; best_move = move;
             if (value > at) {
                 at = value;
-                if (at >= beta) { killers[target + 1] = move; break; }
+                if (at >= beta) { th->killers[target + 1] = move; break; }
             }
         }
     }
@@ -293,29 +311,40 @@ static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, i
     if (best >= beta) low = best;
     else if (best <= alpha || best <= low) high = best;
     else low = high = best;
-    store(e, a, b_key, c_key, low, high, best_move, depth);
+    store(e, f, low, high, best_move, depth);
     if (root_move) *root_move = best_move;
     return best;
 }
 
 // ---- library interface ----
 
-// Make room for at least `entries` positions (24 bytes each). 0 on failure.
+// Zeroed room for the table, starting on a cache line so no bucket spans two.
+static int new_table(u64 n) {
+    void *memory = calloc(n * 2 * sizeof *table + 63, 1);
+    if (!memory) return 0;
+    free(table_memory);
+    table_memory = memory;
+    table = (Entry *)(((uintptr_t)memory + 63) & ~(uintptr_t)63);
+    return 1;
+}
+
+// Make room for at least `entries` positions (16 bytes each). 0 on failure.
 EXPORT int uttt_init(u64 entries) {
     init_tables();
     u64 n = 1;
     while (n * 2 < entries) n *= 2;
-    free(table);
-    table = calloc(n * 2, sizeof *table);
+    if (!new_table(n)) {
+        free(table_memory);
+        table_memory = NULL;
+        table = NULL;
+    }
     buckets = table ? n : 0;
     return table != NULL;
 }
 
 EXPORT void uttt_clear(void) {
     // fresh zeroed memory is much quicker than zeroing the whole table
-    Entry *fresh = calloc(buckets * 2, sizeof *table);
-    if (fresh) { free(table); table = fresh; }
-    else if (table) memset(table, 0, buckets * 2 * sizeof *table);
+    if (!new_table(buckets) && table) memset(table, 0, buckets * 2 * sizeof *table);
 }
 
 EXPORT void uttt_abort(int on) {
@@ -323,7 +352,7 @@ EXPORT void uttt_abort(int on) {
 }
 
 EXPORT void uttt_new_solve(void) {
-    for (int i = 0; i < 10; i++) killers[i] = -1;
+    for (int i = 0; i < 10; i++) thread.killers[i] = -1;
 }
 
 // Returns the result, or -2 if callback() asked to stop.
@@ -332,27 +361,29 @@ EXPORT int uttt_search(u64 mine_lo, u64 mine_hi, u64 theirs_lo, u64 theirs_hi,
                        int closed, int target, int alpha, int beta,
                        int (*callback)(void), int *move, u64 *searched) {
     Sq mine = {mine_lo, mine_hi}, theirs = {theirs_lo, theirs_hi};
-    check = callback;
-    stopped = 0;
-    nodes = 0;
-    ply = 0;
-    root_beta = beta;
+    Thread *th = &thread;
+    th->check = callback;
+    th->stopped = 0;
+    th->nodes = 0;
+    th->ply = 0;
+    th->root_beta = beta;
     *move = -1;
-    int result = search(mine, theirs, my_dead, their_dead, my_won, their_won,
+    int result = search(th, mine, theirs, my_dead, their_dead, my_won, their_won,
                         closed, target, alpha, beta, move);
-    *searched = nodes;
-    return stopped ? -2 : result;
+    *searched = th->nodes;
+    return th->stopped ? -2 : result;
 }
 
 // How far through its moves this thread's search is, 0 to 1. *question is 2
 // while asking "can I draw?" and 1 while asking "can I win?". Call from check().
 EXPORT double uttt_done(int *question) {
     double done = 0, weight = 1;
-    for (int i = 0; i < ply && i < LEVELS; i++) {
-        done += weight * at_move[i] / move_count[i];
-        weight /= move_count[i];
+    Thread *th = &thread;
+    for (int i = 0; i < th->ply && i < LEVELS; i++) {
+        done += weight * th->at_move[i] / th->move_count[i];
+        weight /= th->move_count[i];
     }
-    *question = root_beta == 0 ? 2 : 1;
+    *question = th->root_beta == 0 ? 2 : 1;
     return done;
 }
 
@@ -468,8 +499,9 @@ EXPORT int uttt_candidates(const int *parents, const int *sizes, int count, int 
 #define AHEAD_WIN 1000000
 #define AHEAD_NEAR (AHEAD_WIN - 1000)
 #define AHEAD (1 << 22)
-// exact key in a, b, c; an entry is empty while c is 0
-typedef struct { u64 a, b, c; int low, high, first, tag; } Ahead;
+// exact key in a, b, c; an entry is empty while c is 0. packed holds, from the low
+// end: low and high (21 bits each, plus AHEAD_WIN), the best move + 1 (7), the tag (15).
+typedef struct { u64 a, b, c, packed; } Ahead;
 static Ahead *ahead;
 
 // As evaluate().
@@ -513,8 +545,10 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
     Ahead *e = &ahead[(hash ^ hash >> 29) & (AHEAD - 1)];
     int tag = (int)extra << 1 | mover;
     int low = -AHEAD_WIN, high = AHEAD_WIN, first = -1;
-    if (e->a == key[0] && e->b == key[1] && e->c == key[2] && e->tag == tag) {
-        low = e->low; high = e->high; first = e->first;
+    if (e->a == key[0] && e->b == key[1] && e->c == key[2] && (int)(e->packed >> 49) == tag) {
+        low = (int)(e->packed & 0x1FFFFF) - AHEAD_WIN;
+        high = (int)(e->packed >> 21 & 0x1FFFFF) - AHEAD_WIN;
+        first = (int)(e->packed >> 42 & 127) - 1;
         if (low >= beta || low == high) return low;
         if (high <= alpha) return high;
     }
@@ -548,7 +582,8 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
     if (best <= alpha) high = best;
     else if (best >= beta) low = best;
     else low = high = best;
-    *e = (Ahead){key[0], key[1], key[2], low, high, best_move, tag};
+    *e = (Ahead){key[0], key[1], key[2], (u64)(low + AHEAD_WIN) | (u64)(high + AHEAD_WIN) << 21
+                 | (u64)(best_move + 1) << 42 | (u64)tag << 49};
     return best;
 }
 
@@ -566,7 +601,8 @@ EXPORT int uttt_lookahead(const int *state, int depth, int mover, int unknown, i
 // ---- shorten.py's search: a move order with fewer board digits ----
 
 #define SEEN (1 << 21)
-typedef struct { u64 a, b, c; } Seen;       // a dead end and the budget that failed
+// a dead end: its fingerprint, with the budget that failed (plus 1) from bit 40 of data
+typedef Entry Seen;
 
 typedef struct {
     int left[2][9], placed[2][9], spare[18];    // see shorten.py
@@ -598,12 +634,10 @@ static int place(Short *s, int player, int target, int budget) {
     }
     c_key |= (u64)(s->left[0][7] | s->left[0][8] << 9)
            | (u64)(s->left[1][7] | s->left[1][8] << 9) << 18;
-    u64 h = a * 0x9E3779B97F4A7C15ULL;
-    h = (h ^ h >> 29 ^ b_key) * 0xBF58476D1CE4E5B9ULL;
-    h = (h ^ h >> 32 ^ c_key) * 0x94D049BB133111EBULL;
-    Seen *seen = &s->seen[(h ^ h >> 31) & (SEEN - 1)];
-    if (seen->a == a && seen->b == b_key && (seen->c & KEY_MASK) == c_key
-        && (int)(seen->c >> 40) - 1 >= budget) return 0;
+    Print f = fingerprint(a, b_key, c_key);
+    Seen *seen = &s->seen[f.h & (SEEN - 1)];
+    if (seen->check == f.h && (seen->data & KEY_MASK) == f.extra
+        && (int)(seen->data >> 40) - 1 >= budget) return 0;
 
     if (--s->cap < 0 || (!(s->cap & 255) && now() > s->deadline)) {
         s->out_of_time = 1;
@@ -667,14 +701,27 @@ static int place(Short *s, int player, int target, int budget) {
         if (found) return 1;
         if (s->out_of_time) return 0;
     }
-    seen->a = a;
-    seen->b = b_key;
-    seen->c = c_key | (u64)(budget + 1) << 40;
+    seen->check = f.h;
+    seen->data = f.extra | (u64)(budget + 1) << 40;
     return 0;
 }
 
+// The board digits a move order needs.
+static int board_digits(const int *moves, int total) {
+    int marks[2][9] = {{0}}, closed = 0, target = -1, digits = 0;
+    for (int i = 0; i < total; i++) {
+        int b = moves[i] / 9, c = moves[i] % 9, p = i & 1;
+        digits += target < 0;
+        marks[p][b] |= 1 << c;
+        if (WINS[marks[p][b]] || (marks[0][b] | marks[1][b]) == FULL) closed |= 1 << b;
+        target = closed >> c & 1 ? -1 : c;
+    }
+    return digits;
+}
+
 // marks: X's nine boards then O's. Looks for under `limit` board digits.
-// 1: found, moves filled. 0: none is shorter. -1: out of time. -2: no memory.
+// 1: the fewest found, moves filled. 2: found fewer, moves filled, but ran out of
+// time before ruling out fewer still. 0: none is shorter. -1: out of time. -2: no memory.
 EXPORT int uttt_shorten(const int *marks, int goal_target, int limit, double seconds, int *moves) {
     init_tables();
     Short s = {0};
@@ -697,22 +744,33 @@ EXPORT int uttt_shorten(const int *marks, int goal_target, int limit, double sec
     s.random = 0x123456789ULL;
     s.deadline = now() + seconds;
 
-    int budget = s.shortfall > 1 ? s.shortfall : 1, result = 0;
-    double attempt = 2000;
-    while (budget < limit) {
-        s.cap = (long long)attempt;
+    int trial[81];
+    s.moves = trial;
+    // Takes turns between the lowest length not yet ruled out and one digit under
+    // the best so far, so a saving is kept even when proving the shortest is too slow.
+    int low = s.shortfall > 1 ? s.shortfall : 1, high = limit, found = 0;
+    double attempt[2] = {2000, 2000};
+    for (int turn = 0; low < high; turn++) {
+        int top = (turn & 1) && high - 1 > low, budget = top ? high - 1 : low;
+        s.cap = (long long)attempt[top];
         s.out_of_time = 0;
-        if (place(&s, 0, -1, budget)) { result = 1; break; }
-        if (s.out_of_time) {
-            if (now() > s.deadline) { result = -1; break; }
-            attempt *= 1.3;
-            s.shuffle = 1;
-            continue;
+        s.shuffle = turn > 1;
+        s.count = 0;
+        if (place(&s, 0, -1, budget)) {
+            found = 1;
+            high = board_digits(trial, s.total);
+            memcpy(moves, trial, s.total * sizeof *moves);
+        } else if (s.out_of_time) {
+            attempt[top] *= 1.3;
+        } else if (top) {
+            low = high;             // nothing under the best so far
+        } else {
+            low++;
+            attempt[0] = 2000;
         }
-        budget++;
-        attempt = 2000;
-        s.shuffle = 0;
+        if (now() > s.deadline) break;
     }
+    int result = found ? (low >= high ? 1 : 2) : (low >= high ? 0 : -1);
     free(s.seen);
     return result;
 }
