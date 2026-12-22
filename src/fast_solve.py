@@ -4,6 +4,7 @@
 #     python fast_solve.py     build the library (needs gcc)
 import ctypes
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -21,19 +22,29 @@ def build() -> None:
     # some positions, and gcc uses that to optimize the second one.
     extra = ["-static"] if os.name == "nt" else ["-fPIC"]
     command = ["gcc", "-O3", "-march=native", "-shared", "-pthread", "-DUTTT_LIB", *extra,
-               os.path.join(HERE, "uttt.c"), "-o", LIBRARY]
-    with tempfile.TemporaryDirectory() as profile:
+               os.path.join(HERE, "uttt.c")]
+    with tempfile.TemporaryDirectory() as folder:
+        # Build inside the temporary folder, so gcc puts its recording right there.
+        # Given a folder to use instead, it fails on Windows paths such as c:\...
+        name: str = os.path.basename(LIBRARY)
+
+        def compile_with(option: str) -> None:
+            subprocess.run([*command, "-o", name, option], check=True, cwd=folder)
+            shutil.copy(os.path.join(folder, name), LIBRARY)
+
         try:
-            subprocess.run([*command, f"-fprofile-generate={profile}"], check=True)
+            compile_with("-fprofile-generate")
             print("Training for a few seconds...")
             subprocess.run([sys.executable, os.path.abspath(__file__), "--train"], check=True, timeout=300)
-            if not any(name.endswith(".gcda") for _, _, names in os.walk(profile) for name in names):
+            if not any(file.endswith(".gcda") for file in os.listdir(folder)):
                 raise OSError("the training run recorded nothing")
             # partial training: code the run never reached (shorten) is still optimized
-            subprocess.run([*command, f"-fprofile-use={profile}", "-fprofile-partial-training"], check=True)
+            subprocess.run([*command, "-o", name, "-fprofile-use", "-fprofile-partial-training"],
+                           check=True, cwd=folder)
+            shutil.copy(os.path.join(folder, name), LIBRARY)
         except (OSError, subprocess.SubprocessError) as problem:
             print(f"Training failed ({problem}), building without it.")
-            subprocess.run(command, check=True)
+            subprocess.run([*command, "-o", LIBRARY], check=True)
     print("Built", LIBRARY)
 
 
@@ -51,6 +62,15 @@ def train() -> None:
             wanted.pop()
             sg.table.clear()
             sg.solve_now(game)
+
+
+class Packed:
+    # One candidate's moves, only turned into (board, cell) pairs if it gets picked.
+    def __init__(self, moves, start: int, length: int) -> None:
+        self.moves, self.start, self.length = moves, start, length
+
+    def unpack(self) -> list[tuple[int, int]]:
+        return [divmod(move, 9) for move in self.moves[self.start:self.start + self.length]]
 
 
 def install(sg) -> None:
@@ -139,6 +159,53 @@ def install(sg) -> None:
         total = sum(bin(m).count("1") for player in marks for m in player)
         found = [divmod(move, 9) for move in moves[:total]] if answer[0] == 1 else None
         return found, answer[0] != -1
+
+    if hasattr(lib, "uttt_candidates"):
+        ints = ctypes.POINTER(i)
+        lib.uttt_candidates.argtypes = [ints, ints, i, i, ctypes.c_double, i, ints,
+                                        ctypes.POINTER(u64), ints, ints, ints, ints]
+        perms = (i * 72)(*(cell for perm in sg.SYMMETRIES for cell in perm))
+
+        def candidates(rng, empties: int, parents, fresh: float, tries: int):
+            # [(moves, repeat key, features)] for the tries that had `empties` open.
+            flat = (i * (81 * len(parents)))()
+            for k, game in enumerate(parents):
+                flat[k * 81:k * 81 + len(game)] = [b * 9 + c for b, c in game]
+            sizes = (i * len(parents))(*(len(game) for game in parents))
+            moves, lengths = (i * (81 * tries))(), (i * tries)()
+            keys, facts = (i * (11 * tries))(), (i * (9 * tries))()
+            state = u64(rng.getrandbits(64) | 1)
+            hits = lib.uttt_candidates(flat, sizes, len(parents), empties, fresh, tries, perms,
+                                       ctypes.byref(state), moves, lengths, keys, facts)
+            return [(Packed(moves, k * 81, lengths[k]), tuple(keys[k * 11:k * 11 + 11]),
+                     facts[k * 9:k * 9 + 9]) for k in range(hits)]
+
+        sg.fast_candidates = candidates
+    else:
+        print("uttt.c has changed: run python fast_solve.py to rebuild it.", file=sys.stderr)
+
+    if hasattr(lib, "uttt_lookahead"):
+        ints = ctypes.POINTER(i)
+        lib.uttt_lookahead.argtypes = [ints, i, i, i, ints]
+
+        def lookahead(game, depth: int, mover: int, unknown: int) -> int:
+            state = (i * 24)(*game.marks[0], *game.marks[1], *game.won, game.closed, game.player,
+                             -1 if game.target is None else game.target,
+                             -1 if game.winner is None else game.winner)
+            value, answer = i(), []
+            # on a side thread so that Ctrl+C still works
+            thread = threading.Thread(daemon=True, target=lambda: answer.append(
+                lib.uttt_lookahead(state, depth, mover, unknown, ctypes.byref(value))))
+            thread.start()
+            while thread.is_alive():
+                thread.join(0.1)
+            if not answer or not answer[0]:
+                raise MemoryError("no room for the table")
+            return value.value
+
+        sg.fast_lookahead = lookahead
+    else:
+        print("uttt.c has changed: run python fast_solve.py to rebuild it.", file=sys.stderr)
 
     def clear() -> None:
         sg.table.clear()

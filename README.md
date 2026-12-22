@@ -46,6 +46,8 @@ Left click plays a move.
 |---|---|
 | Ctrl+Z, R | Undo, restart |
 | Space | Auto move: a winning move if one is found, or a drawing move if a draw is best. Otherwise a move not known to lose, if there is one |
+| I | Play against the computer: it takes O, press again for X, again to turn it off |
+| +, - | Change how many moves ahead the computer looks (1 to 20) |
 | H, T, A | Hints, top left, auto draw on or off |
 | D, C | Dark mode, color blind mode |
 | M | Print the moves so far as `board-square` pairs |
@@ -54,12 +56,22 @@ Left click plays a move.
 
 With top left on, only one of each set of rotated or mirrored moves is highlighted. If you play one of the others early on, a "Rotate board" button turns the board so your move is on the highlighted square.
 
+Against the computer, undo goes back to your own turn. It looks `AI_DEPTH` moves ahead (10 to start with, set at the top of `gui.py`; + and - change it while playing), and solves exactly once 30 or fewer squares are open, if it can within 5 seconds. Turn hints off (H) so the results do not give the answers away.
+
 The GUI keeps checking the other moves after it finds a win. To stop at the first win, set `stop_at_win = True` in `config.py`.
 
 ### Solve a position
 
     python analyze.py              # enter a game code, or b to type in a board
     python analyze.py --cores 6    # choose how many CPU cores
+
+### Look a few moves ahead
+
+    python lookahead.py                   # rate every move from the start, 10 moves ahead
+    python lookahead.py CODE              # from a game code
+    python lookahead.py CODE --depth 12   # look further (much slower)
+
+Each player's turn counts as one move. `WIN in N`, `LOSS in N` and `DRAW` are certain with best play. A number is only an estimate, where above 0 favors the player moving. Mirrored and rotated moves are listed once. Press Ctrl+C to stop.
 
 ### Test and time the solver
 

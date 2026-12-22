@@ -164,20 +164,28 @@ def repeat_key(game: Game) -> tuple[int, ...]:
 
 
 def choose(rng: random.Random, empties: int, parents: list[list[Move]], model: Model,
-           seen: set[tuple[int, ...]]) -> tuple[tuple[list[Move], Game] | None, int]:
-    # The most promising of several new candidates, and how many tries gave nothing new.
+           seen: set[tuple[int, ...]]) -> tuple[tuple[list[Move], tuple[int, ...]] | None, int]:
+    # The most promising of several new candidates as (moves, repeat key), and how
+    # many tries gave nothing new. The C library does the slow part when it is built.
     blind: bool = model.count < LEARN_FIRST or rng.random() < EXPLORE
-    options: list[tuple[list[Move], Game]] = []
-    misses: int = 0
-    for _ in range(1 if blind else SAMPLE):
+    tries: int = 1 if blind else SAMPLE
+    if sg.fast_candidates:
+        new = [c for c in sg.fast_candidates(rng, empties, parents, FRESH, tries) if c[1] not in seen]
+        if not new:
+            return None, tries
+        moves, key, _ = max(new, key=lambda option: model.guess(option[2]))
+        return (moves.unpack(), key), 0
+    options: list[tuple[list[Move], tuple[int, ...], Game]] = []
+    for _ in range(tries):
         found: tuple[list[Move], Game] | None = candidate(rng, empties, parents)
-        if found is None or repeat_key(found[1]) in seen:
-            misses += 1
-        else:
-            options.append(found)
+        if found is not None:
+            key = repeat_key(found[1])
+            if key not in seen:
+                options.append((found[0], key, found[1]))
     if not options:
-        return None, misses
-    return max(options, key=lambda option: model.guess(features(option[1]))), 0
+        return None, tries
+    best = max(options, key=lambda option: model.guess(features(option[2])))
+    return (best[0], best[1]), 0
 
 
 def moves_of(code: str) -> list[Move]:
@@ -493,14 +501,14 @@ def search_for(empties: int, cores: int, time_limit: float | None, tries: int | 
                 for _ in range(200):        # a few tries at a time, so Q is checked often
                     if len(jobs) >= cores * QUEUE or (tries is not None and tried + len(jobs) >= tries):
                         break
-                    found: tuple[list[Move], Game] | None
+                    found: tuple[list[Move], tuple[int, ...]] | None
                     wasted: int
                     found, wasted = choose(rng, empties, parents, model, seen)
                     if found is None:
                         misses += wasted
                         continue
                     misses = 0
-                    seen.add(repeat_key(found[1]))
+                    seen.add(found[1])
                     jobs.append(pool.apply_async(measure, (found[0],)))
                 for job in [j for j in jobs if j.ready()]:
                     jobs.remove(job)

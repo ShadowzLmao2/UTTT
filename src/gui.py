@@ -28,9 +28,16 @@ import pygame
 from config import auto_draw as AUTO_DRAW, stop_at_win as STOP_AT_WIN
 from game import Game, WINS
 from solve_game import MAX_EMPTIES, encode, playable_empties, position_key, solve
+
 from multiprocessing.pool import AsyncResult, Pool
 from game import Move
 from solve_game import PositionKey
+
+# How many moves the computer player looks ahead (I turns it on). Each player's turn
+# counts as one. 10 takes a few seconds a move, and 12 can be 10 times slower.
+AI_DEPTH: int = 10
+# + and - change it while playing, between 1 and this.
+MAX_AI_DEPTH: int = 20
 
 Color = tuple[int, int, int]
 Palette = tuple[Color, Color, Color]
@@ -339,6 +346,30 @@ def verdict(results: Results, moves: list[Move]) -> int | None:
     return max(value for value in results.values() if value is not None)
 
 
+def remember(game: Game) -> None:
+    # Pass what is known here back along the moves that led here, so that after an
+    # undo the move you made shows its result: if every reply loses, it was a win.
+    # This runs after every change, so it steps back through one copy of the game
+    # and only works out mirrored moves where there is a result to pass on.
+    here: Game = copy.deepcopy(game)
+    while here.history:
+        results: Results | None = solved.get(position_key(here))
+        value: int | None = None
+        if results:
+            known = results.values()
+            if 1 in known:          # one winning move is enough
+                value = 1
+            elif None not in known:     # otherwise every move has to be known
+                value = verdict(results, unique_moves(here))
+        board: int = here.history[-1][0]
+        marks: int = here.marks[1 - here.player][board]
+        here.undo()
+        if value is not None:       # filed under the mirror image the solver uses
+            cell: int = (marks ^ here.marks[here.player][board]).bit_length() - 1
+            move: Move = min((s[board], s[cell]) for s in SYMMETRIES if mirrors(here, s))
+            solved.setdefault(position_key(here), {})[move] = -value
+
+
 def pick_move(game: Game) -> Move:
     # The move for the space bar: a winning one if found, or a drawing one if a draw
     # is the best there is. Otherwise one not known to lose, or any move if all do.
@@ -368,9 +399,7 @@ def outcome(game: Game) -> tuple[int | None, list[str]]:
     moves: list[Move] = view_moves(game)
     result: int | None = verdict(results, moves)
     if result is None:
-        if any(m not in results for m in moves):
-            return None, ["Thinking..."]
-        return None, ["Unknown", "Still checking for", "losing moves"]
+        return None, ["Thinking..."]
     if result == 0:
         return -1, []
     return (game.player if result == 1 else 1 - game.player), []
@@ -428,6 +457,7 @@ def draw_moves(screen: pygame.Surface, game: Game, colors: Palette) -> None:
 # so change both together.
 KEYS: tuple[tuple[str, str], ...] = (
         ("Ctrl+Z", "Undo"), ("R", "Restart"), ("Space", "Auto move"),          # playing
+        ("I", "AI plays"), ("+ / -", "AI depth"),                                 # opponent
         ("H", "Hints"), ("T", "Top left"), ("A", "Auto draw"),                   # switches
         ("D", "Dark mode"), ("C", "Color blind"),                           # looks
         ("M", "Print moves"), ("P", "Print position"),                           # printing
@@ -459,18 +489,25 @@ def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool,
         screen.blit(caption, caption.get_rect(center=button.center))
 
     # the keys, listed so the last one lines up with the bottom of the board
-    top = TOP + BOARD * 3 + GAP * 2 - px(28 * (len(KEYS) + 1))
+    top = TOP + BOARD * 3 + GAP * 2 - px(26 * (len(KEYS) + 1))
     screen.blit(get_font(px(30)).render("Controls", True, INK), (x, top))
     for i, (key, action) in enumerate(KEYS, 1):
-        screen.blit(get_font(px(22)).render(key, True, INK), (x, top + px(8 + i * 28)))
-        screen.blit(get_font(px(22)).render(action, True, INK), (x + px(70), top + px(8 + i * 28)))
+        screen.blit(get_font(px(22)).render(key, True, INK), (x, top + px(8 + i * 26)))
+        screen.blit(get_font(px(22)).render(action, True, INK), (x + px(70), top + px(8 + i * 26)))
         states: dict[str, bool] = {"H": hints, "T": top_left, "A": game.auto_draw, "D": dark, "C": blind,
                                    "F11": bool(screen.get_flags() & pygame.FULLSCREEN)}
         if key in states:           # on/off in a column of their own
             state: str = "on" if states[key] else "off"
-            screen.blit(get_font(px(22)).render(state, True, INK), (x + px(168), top + px(8 + i * 28)))
+            screen.blit(get_font(px(22)).render(state, True, INK), (x + px(168), top + px(8 + i * 26)))
+        if key in ("I", "+ / -"):
+            side: str = "off" if ai_side is None else "XO"[ai_side]
+            if key == "+ / -":
+                side = str(ai_depth)
+            screen.blit(get_font(px(22)).render(side, True, INK), (x + px(168), top + px(8 + i * 26)))
 
 
+ai_side: int | None = None      # the player the computer controls: 0 is X, 1 is O
+ai_depth: int = AI_DEPTH
 solved: dict[PositionKey, Results] = {}  # position -> move results, so redraws are instant
 TRIES: tuple[float, float] = (0.25, 3.0)  # seconds for a move's first and second try
 FULL_SPEED_MOVES: int = 36  # the solver is throttled until this many moves are played
@@ -485,6 +522,42 @@ def quick_result(game: Game, move: Move) -> tuple[bool, int | None]:
         if WINS[game.marks[me][board] | 1 << cell] and WINS[game.won[me] | 1 << board]:
             return True, -1     # they can win the whole game at once
     return False, None
+
+
+def computer_move(game: Game, depth: int) -> Move:
+    # Runs in the opponent's process.
+    from lookahead import choose_move
+    return choose_move(game, depth)
+
+
+class Opponent:
+    # The computer player. It thinks in its own process, so the window keeps responding.
+
+    def __init__(self) -> None:
+        self.pool: Pool = multiprocessing.Pool(1)
+        self.key: tuple[PositionKey, int, int] | None = None    # what it was asked about
+        self.job: AsyncResult | None = None
+
+    def update(self, game: Game, side: int | None, depth: int) -> Move | None:
+        # The computer's move, once it is its turn and it has decided.
+        wanted: bool = side == game.player and not game.over
+        key: tuple[PositionKey, int, int] | None = (position_key(game), len(game.history), depth) if wanted else None
+        if key != self.key:
+            if self.job:        # the position or depth changed while it was thinking
+                self.close()
+                self.pool, self.job = multiprocessing.Pool(1), None
+            self.key = key
+            if wanted:
+                self.job = self.pool.apply_async(computer_move, (copy.deepcopy(game), depth))
+        if self.job and self.job.ready():
+            move: Move = self.job.get()
+            self.job = None
+            return move
+        return None
+
+    def close(self) -> None:
+        self.pool.terminate()
+        self.pool.join()
 
 
 class Solver:
@@ -614,7 +687,7 @@ def click(game: Game, pos: tuple[int, int]) -> None:
 
 # Open the window and run the event loop until Esc or the window is closed.
 def main() -> None:
-    global top_left
+    global top_left, ai_side, ai_depth
     if sys.platform == "win32":  # stop Windows display scaling from blurring the window
         import ctypes
         try:    # handles screens with different scaling (Windows 8.1 and later)
@@ -633,15 +706,26 @@ def main() -> None:
     game.auto_draw = AUTO_DRAW
     solver: Solver = Solver()
     changed: bool = True
+    opponent: Opponent = Opponent()
     while True:
+        reply: Move | None = opponent.update(game, ai_side, ai_depth)
+        if reply:
+            game.play(*reply)
+            changed = True
+            opponent.update(game, ai_side, ai_depth)    # it is no longer the computer's turn
         if changed:             # show the move before any solving starts
             draw(screen, game, blind, dark, hints)
             pygame.display.flip()
-        if solver.update(game):
+        new: bool = solver.update(game)
+        if new or changed:
+            remember(game)
+        if new:
             draw(screen, game, blind, dark, hints)
             pygame.display.flip()
         # sleep until something happens, but keep checking on a running search
-        event: pygame.event.Event = pygame.event.wait(50) if solver.job else pygame.event.wait()
+        busy: bool = bool(solver.job or opponent.job)
+        event: pygame.event.Event = pygame.event.wait(50) if busy else pygame.event.wait()
+        computers_turn: bool = ai_side == game.player and not game.over
         changed = event.type != pygame.NOEVENT
         # Input: left click plays a move, keys are listed in KEYS.
         if event.type == pygame.QUIT:
@@ -649,20 +733,29 @@ def main() -> None:
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if can_turn(game) and turn_button().collidepoint(event.pos):
                 game = turn(game)
-            else:
+            elif not computers_turn:
                 click(game, event.pos)
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 break
             if event.key == pygame.K_z and event.mod & (pygame.KMOD_CTRL | pygame.KMOD_META):
                 game.undo()
+                # against the computer, go back to your own turn
+                while game.history and game.player == ai_side:
+                    game.undo()
             elif event.key == pygame.K_SPACE:
-                if not game.over:
+                if not game.over and not computers_turn:
                     game.play(*pick_move(game))
             elif event.key == pygame.K_r:
                 auto: bool = game.auto_draw     # restarting keeps the setting
                 game = Game()
                 game.auto_draw = auto
+            elif event.key == pygame.K_i:      # off, then O, then X
+                ai_side = 1 if ai_side is None else 0 if ai_side == 1 else None
+            elif event.key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
+                ai_depth = min(ai_depth + 1, MAX_AI_DEPTH)
+            elif event.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
+                ai_depth = max(ai_depth - 1, 1)
             elif event.key == pygame.K_t:
                 top_left = not top_left
             elif event.key == pygame.K_c:
@@ -684,6 +777,7 @@ def main() -> None:
                 else:
                     screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.RESIZABLE)
     solver.close()
+    opponent.close()
     pygame.quit()
 
 

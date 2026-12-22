@@ -356,6 +356,213 @@ EXPORT double uttt_done(int *question) {
     return done;
 }
 
+// ---- hardest_positions.py's candidates: random positions, mostly variations ----
+
+typedef struct { int marks[2][9], won[2], closed, player, target, winner; } Board;
+
+static void board_play(Board *g, int b, int c) {
+    int p = g->player;
+    g->marks[p][b] |= 1 << c;
+    if (WINS[g->marks[p][b]]) {
+        g->won[p] |= 1 << b;
+        g->closed |= 1 << b;
+        if (WINS[g->won[p]]) g->winner = p;
+    } else if ((g->marks[0][b] | g->marks[1][b]) == FULL)
+        g->closed |= 1 << b;
+    g->target = g->closed >> c & 1 ? -1 : c;
+    g->player = p ^ 1;
+}
+
+static u64 draw(u64 *state, u64 n) {        // 0 to n - 1
+    u64 x = *state;
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    *state = x;
+    return x % n;
+}
+
+// As repeat_key(): the smallest description over the 8 rotations and mirrors.
+static void board_key(const Board *g, const int *perms, int *key) {
+    for (int s = 0; s < 8; s++) {
+        const int *perm = perms + s * 9;
+        int turned[11];
+        for (int b = 0; b < 9; b++) {
+            int value = 1 << 18 | (g->won[0] >> b & 1) | (g->won[1] >> b & 1) << 1;
+            if (!(g->closed >> b & 1)) {
+                value = 0;
+                for (int c = 0; c < 9; c++)
+                    value |= (g->marks[0][b] >> c & 1) << perm[c]
+                           | (g->marks[1][b] >> c & 1) << (perm[c] + 9);
+            }
+            turned[perm[b]] = value;
+        }
+        turned[9] = g->target < 0 ? -1 : perm[g->target];
+        turned[10] = g->player;
+        int i = 0;
+        if (s) while (i < 11 && turned[i] == key[i]) i++;
+        if (!s || (i < 11 && turned[i] < key[i])) memcpy(key, turned, sizeof turned);
+    }
+}
+
+// As features().
+static void board_features(const Board *g, int *f) {
+    int open = 0, live[2] = {0, 0}, threats[2] = {0, 0}, me = g->player;
+    for (int b = 0; b < 9; b++) {
+        if (g->closed >> b & 1) continue;
+        open++;
+        for (int p = 0; p < 2; p++) {
+            int theirs = g->marks[p ^ 1][b];
+            live[p] += WINS[FULL & ~theirs];
+            threats[p] += FILLED[COMPLETES[g->marks[p][b]] & ~theirs];
+        }
+    }
+    int values[9] = {1, open, live[me], live[me ^ 1], threats[me], threats[me ^ 1],
+                     FILLED[g->won[me]], FILLED[g->won[me ^ 1]], g->target < 0};
+    memcpy(f, values, sizeof values);
+}
+
+// Makes `tries` attempts at a position with `empties` open squares and returns
+// how many hit it. Moves are board * 9 + cell. `parents` holds `count` games of
+// 81 slots each. Each hit fills 81 moves, its length, 11 key and 9 feature numbers.
+EXPORT int uttt_candidates(const int *parents, const int *sizes, int count, int empties,
+                           double fresh, int tries, const int *perms, u64 *state,
+                           int *moves, int *lengths, int *keys, int *features) {
+    init_tables();
+    int hits = 0;
+    for (int t = 0; t < tries; t++) {
+        Board g = {.target = -1, .winner = -1};
+        int *out = moves + hits * 81, n = 0;
+        if (count && draw(state, 1000000) >= (u64)(fresh * 1000000)) {
+            int k = (int)draw(state, count), keep = sizes[k] - 1 - (int)draw(state, 16);
+            for (; n < keep; n++) {
+                out[n] = parents[k * 81 + n];
+                board_play(&g, out[n] / 9, out[n] % 9);
+            }
+        }
+        int left = 0;
+        for (int b = 0; b < 9; b++)
+            if (!(g.closed >> b & 1)) left += 9 - FILLED[g.marks[0][b] | g.marks[1][b]];
+        while (left > empties && g.winner < 0 && g.closed != FULL) {
+            int legal[81], options = 0;
+            for (int b = 0; b < 9; b++) {
+                if (g.closed >> b & 1 || (g.target >= 0 && b != g.target)) continue;
+                for (int m = FULL & ~(g.marks[0][b] | g.marks[1][b]); m; m &= m - 1)
+                    legal[options++] = b * 9 + low_bit(m);
+            }
+            int move = legal[draw(state, options)], b = move / 9;
+            board_play(&g, b, move % 9);
+            out[n++] = move;
+            left--;
+            if (g.closed >> b & 1) left -= 9 - FILLED[g.marks[0][b] | g.marks[1][b]];
+        }
+        if (g.winner >= 0 || g.closed == FULL || left != empties) continue;
+        lengths[hits] = n;
+        board_key(&g, perms, keys + hits * 11);
+        board_features(&g, features + hits * 9);
+        hits++;
+    }
+    return hits;
+}
+
+// ---- lookahead.py's search: a fixed number of moves ahead ----
+
+#define AHEAD_WIN 1000000
+#define AHEAD_NEAR (AHEAD_WIN - 1000)
+#define AHEAD (1 << 22)
+// exact key in a, b, c; an entry is empty while c is 0
+typedef struct { u64 a, b, c; int low, high, first, tag; } Ahead;
+static Ahead *ahead;
+
+// As evaluate().
+static int guess_value(const Board *g) {
+    static const int lines[8] = {0007, 0070, 0700, 0111, 0222, 0444, 0421, 0124};
+    static const int value[9] = {3, 2, 3, 2, 4, 2, 3, 2, 3}, line_worth[4] = {5, 60, 300, 0};
+    int total[2] = {0, 0}, drawn = g->closed & ~(g->won[0] | g->won[1]);
+    for (int p = 0; p < 2; p++) {
+        int blocked = g->won[p ^ 1] | drawn;
+        for (int i = 0; i < 8; i++)
+            if (!(lines[i] & blocked)) total[p] += line_worth[FILLED[lines[i] & g->won[p]]];
+        for (int b = 0; b < 9; b++) {
+            if (g->won[p] >> b & 1) total[p] += 40 * value[b];
+            if (g->closed >> b & 1) continue;
+            int threats = COMPLETES[g->marks[p][b]] & ~g->marks[p ^ 1][b];
+            total[p] += value[b] * (6 * FILLED[threats] + FILLED[g->marks[p][b]]);
+        }
+    }
+    int me = g->player;
+    return total[me] - total[me ^ 1] + (g->target < 0 ? 40 : 0);
+}
+
+// As search(). `unknown` is what an unfinished line is worth to `mover`; 0 means evaluate.
+static int look(const Board *g, int depth, int alpha, int beta, int mover, int unknown) {
+    if (g->winner >= 0) return -AHEAD_WIN;
+    if (g->closed == FULL) return 0;
+    if (depth == 0)
+        return !unknown ? guess_value(g) : g->player == mover ? unknown : -unknown;
+
+    u64 key[3] = {0, 0, 0};
+    for (int b = 0; b < 9; b++) {
+        u64 v = g->closed >> b & 1
+              ? 1 << 18 | (g->won[0] >> b & 1) | (g->won[1] >> b & 1) << 1
+              : g->marks[0][b] | g->marks[1][b] << 9;
+        key[b / 3] |= v << 19 * (b % 3);
+    }
+    key[2] |= (u64)(g->target + 1) << 57 | (u64)g->player << 61 | 1ULL << 62;
+    u64 extra = (u64)depth << 2 | (unknown > 0 ? 2 : unknown < 0 ? 1 : 0);
+    u64 hash = ((key[0] * 0x9E3779B97F4A7C15ULL ^ key[1]) * 0xC2B2AE3D27D4EB4FULL ^ key[2])
+               * 0x165667B19E3779F9ULL + extra * 0x27D4EB2F165667C5ULL;
+    Ahead *e = &ahead[(hash ^ hash >> 29) & (AHEAD - 1)];
+    int tag = (int)extra << 1 | mover;
+    int low = -AHEAD_WIN, high = AHEAD_WIN, first = -1;
+    if (e->a == key[0] && e->b == key[1] && e->c == key[2] && e->tag == tag) {
+        low = e->low; high = e->high; first = e->first;
+        if (low >= beta || low == high) return low;
+        if (high <= alpha) return high;
+    }
+
+    int moves[81], count = 0, p = g->player;
+    for (int b = 0; b < 9; b++) {
+        if (g->closed >> b & 1 || (g->target >= 0 && b != g->target)) continue;
+        for (int m = FULL & ~(g->marks[0][b] | g->marks[1][b]); m; m &= m - 1)
+            moves[count++] = b * 9 + low_bit(m);
+    }
+    // the best move from last time, then moves that win a board, then the rest
+    int order[81], n = 0;
+    if (first >= 0) order[n++] = first;
+    for (int wins = 1; wins >= 0; wins--)
+        for (int i = 0; i < count; i++)
+            if (moves[i] != first &&
+                (COMPLETES[g->marks[p][moves[i] / 9]] >> moves[i] % 9 & 1) == wins)
+                order[n++] = moves[i];
+
+    int best = -AHEAD_WIN - 1, best_move = first, floor = alpha;
+    for (int i = 0; i < n; i++) {
+        Board next = *g;
+        board_play(&next, order[i] / 9, order[i] % 9);
+        int value = -look(&next, depth - 1, -beta - (beta > AHEAD_NEAR) + (beta < -AHEAD_NEAR),
+                          -floor - (floor > AHEAD_NEAR) + (floor < -AHEAD_NEAR), mover, unknown);
+        value -= (value > AHEAD_NEAR) - (value < -AHEAD_NEAR);
+        if (value > best) { best = value; best_move = order[i]; }
+        if (value > floor) floor = value;
+        if (floor >= beta) break;
+    }
+    if (best <= alpha) high = best;
+    else if (best >= beta) low = best;
+    else low = high = best;
+    *e = (Ahead){key[0], key[1], key[2], low, high, best_move, tag};
+    return best;
+}
+
+// The value of a position (the 24 numbers of a Board) for the player to move.
+// Returns 0 if there is no room for the table.
+EXPORT int uttt_lookahead(const int *state, int depth, int mover, int unknown, int *value) {
+    init_tables();
+    if (!ahead && !(ahead = calloc(AHEAD, sizeof *ahead))) return 0;
+    Board g;
+    memcpy(&g, state, sizeof g);
+    *value = look(&g, depth, -AHEAD_WIN, AHEAD_WIN, mover, unknown);
+    return 1;
+}
+
 // ---- shorten.py's search: a move order with fewer board digits ----
 
 #define SEEN (1 << 21)
