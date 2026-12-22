@@ -91,4 +91,3 @@ never reassigned, because `search()` holds on to the original objects.
 
 - A second killer move per target board.
 - Smaller `scored` work when there is only one legal move.
-- PyPy: owner saw 3.15 s against 3.18 s, so no clear gain.

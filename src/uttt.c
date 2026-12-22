@@ -95,6 +95,10 @@ static inline void store(Entry *e, u64 a, u64 b, u64 c, int low, int high, int m
     unlock(l);
 }
 
+// for the progress bar: which move each of the top levels of the tree is on
+#define LEVELS 8
+static __thread int ply, at_move[LEVELS], move_count[LEVELS], root_beta;
+
 // 1 (win), 0 (draw) or -1 (loss) for the side to move, within alpha..beta.
 static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, int their_won,
                   int closed, int target, int alpha, int beta, int *root_move) {
@@ -217,10 +221,12 @@ static int search(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, i
         } else if (!WINS[FULL & ~m]) {
             other_dead |= bit;
         }
-        int value = 0;
+        int value = 0, level = ply++;
+        if (level < LEVELS) { at_move[level] = i; move_count[level] = count; }
         if (WINS[FULL & ~dead] || WINS[FULL & ~other_dead])
             value = -search(nt, nm, other_dead, dead, their_won, new_won, new_closed,
                             new_closed >> c & 1 ? -1 : c, -beta, -at, NULL);
+        ply = level;
         if (stopped) return 0;      // don't store half-finished results
         if (value > best) {
             best = value; best_move = move;
@@ -276,11 +282,25 @@ EXPORT int uttt_search(u64 mine_lo, u64 mine_hi, u64 theirs_lo, u64 theirs_hi,
     check = callback;
     stopped = 0;
     nodes = 0;
+    ply = 0;
+    root_beta = beta;
     *move = -1;
     int result = search(mine, theirs, my_dead, their_dead, my_won, their_won,
                         closed, target, alpha, beta, move);
     *searched = nodes;
     return stopped ? -2 : result;
+}
+
+// How far through its moves this thread's search is, 0 to 1. *question is 2
+// while asking "can I draw?" and 1 while asking "can I win?". Call from check().
+EXPORT double uttt_done(int *question) {
+    double done = 0, weight = 1;
+    for (int i = 0; i < ply && i < LEVELS; i++) {
+        done += weight * at_move[i] / move_count[i];
+        weight /= move_count[i];
+    }
+    *question = root_beta == 0 ? 2 : 1;
+    return done;
 }
 
 // ---- shorten.py's search: a move order with fewer board digits ----

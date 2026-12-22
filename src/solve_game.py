@@ -477,4 +477,5 @@ import sys
 import fast_solve
 shared: tuple[Callable, Callable, Callable, Callable] | None = None     # set by fast_solve: what parallel.py needs to use threads
 fast_shorten: Callable[..., tuple[list[Move] | None, bool]] | None = None   # set by fast_solve: shorten.py's search in C
+fast_progress: Callable[[], tuple[float, int]] | None = None            # set by fast_solve: how far the C search is
 fast_solve.install(sys.modules[__name__])

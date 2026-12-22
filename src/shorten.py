@@ -2,7 +2,7 @@
 #
 #     python shorten.py CODE
 #     python shorten.py --records           shorten every code in hardest_records.txt
-#     python shorten.py CODE --time 120     search for longer (default 30 s per code)
+#     python shorten.py CODE --time 120     search for longer (default 60 s per code)
 #
 # The marks on the board fix the number of moves. The only characters that can be
 # saved are the extra board digits, written when a player may move anywhere.
@@ -28,7 +28,7 @@ class Stop(Exception):
     pass
 
 
-def shorten(code: str, seconds: float = 30) -> tuple[str, bool]:
+def shorten(code: str, seconds: float = 60) -> tuple[str, bool]:
     # The shortest code found, and whether it is proven to be the shortest.
     #
     # Think of a move as an arrow from the board it is on to the board it sends
@@ -201,7 +201,7 @@ def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description="Shorten a position's digit code.")
     parser.add_argument("code", nargs="?", help="digit code of the position")
     parser.add_argument("--records", action="store_true", help="shorten the codes in hardest_records.txt")
-    parser.add_argument("--time", type=float, default=30, help="seconds to search each code (default 30)")
+    parser.add_argument("--time", type=float, default=60, help="seconds to search each code (default 60)")
     args: argparse.Namespace = parser.parse_args()
     if args.records == (args.code is not None):
         parser.error("give either a CODE or --records")

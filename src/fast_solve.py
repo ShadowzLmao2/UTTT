@@ -113,6 +113,18 @@ def install(sg) -> None:
         sg.table.clear()
         lib.uttt_clear()
 
+    if hasattr(lib, "uttt_done"):
+        lib.uttt_done.argtypes = [ctypes.POINTER(i)]
+        lib.uttt_done.restype = ctypes.c_double
+
+        def progress() -> tuple[float, int]:
+            question = i()
+            return lib.uttt_done(ctypes.byref(question)), question.value
+
+        sg.fast_progress = progress
+    else:
+        print("uttt.c has changed: run python build.py to get the progress bars.", file=sys.stderr)
+
     sg.search = search
     sg.shared = (ready, work, lib.uttt_abort, clear)
     sg.fast_shorten = shorten

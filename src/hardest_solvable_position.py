@@ -16,14 +16,14 @@
 # carries on; add --restart to go back to the beginning. A different list starts
 # at its beginning and replaces the saved place.
 #
-# Hardness is how long the solver takes, starting with an empty table. Most new
+# Hardness is the score: the number of positions the solver searches, starting with
+# an empty table. Unlike the time, it doesn't change with luck or the device (only
+# when the solver changes). Most new
 # positions are made by changing the last few moves of a hard one.
 # It also learns what hard positions look like, and solves the likeliest ones first.
-# The score is the number of positions the solver searched. Unlike the time, it is
-# the same on every device (it only changes when the solver changes).
 # The record for each number of open squares is saved in hardest_records.txt,
 # and the next search for that number carries on from it (--start overrides this).
-# Times differ between devices, so a record is only fair against the same device.
+# The second hardest is saved in hardest_second_records.txt.
 # It stops by itself once it can't find any new positions, which only happens when
 # there are very few of them (nearly all squares open).
 import sys
@@ -55,6 +55,7 @@ SAMPLE: int = 16             # candidates compared to choose the next one to sol
 EXPLORE: float = 0.2         # share chosen blindly, so the guesses don't narrow too far
 LEARN_FIRST: int = 40        # results needed before the guesses are used
 RECORDS: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_records.txt")
+SECOND: str = os.path.join(os.path.dirname(RECORDS), "hardest_second_records.txt")
 
 
 def replay(moves: list[Move]) -> Game:
@@ -113,7 +114,7 @@ def features(game: Game) -> list[float]:
 
 
 class Model:
-    # Learns to guess the log of the solve time from the features, by
+    # Learns to guess the log of the score from the features, by
     # least squares over every result so far.
     def __init__(self) -> None:
         size: int = len(features(Game()))
@@ -122,8 +123,8 @@ class Model:
         self.weights: list[float] = [0.0] * size
         self.count: int = 0
 
-    def learn(self, x: list[float], seconds: float) -> None:
-        y: float = math.log(seconds * 1e6 + 1)
+    def learn(self, x: list[float], score: int) -> None:
+        y: float = math.log(score + 1)
         for i, a in enumerate(x):
             self.xy[i] += a * y
             for j, b in enumerate(x):
@@ -146,15 +147,30 @@ class Model:
         return sum(w * a for w, a in zip(self.weights, x))
 
 
+def repeat_key(game: Game) -> tuple[int, ...]:
+    # The same for a position and all its rotated and mirrored copies. As for the
+    # solver, only the winner matters on a closed board.
+    keys: list[tuple[int, ...]] = []
+    for perm, image in zip(sg.SYMMETRIES, sg.IMAGES):
+        boards: list[int] = [0] * 9
+        for b in range(9):
+            if game.closed >> b & 1:
+                boards[perm[b]] = 1 << 18 | (game.won[0] >> b & 1) | (game.won[1] >> b & 1) << 1
+            else:
+                boards[perm[b]] = image[game.marks[0][b]] | image[game.marks[1][b]] << 9
+        keys.append((*boards, -1 if game.target is None else perm[game.target], game.player))
+    return min(keys)
+
+
 def choose(rng: random.Random, empties: int, parents: list[list[Move]], model: Model,
-           seen: set[sg.PositionKey]) -> tuple[tuple[list[Move], Game] | None, int]:
+           seen: set[tuple[int, ...]]) -> tuple[tuple[list[Move], Game] | None, int]:
     # The most promising of several new candidates, and how many tries gave nothing new.
     blind: bool = model.count < LEARN_FIRST or rng.random() < EXPLORE
     options: list[tuple[list[Move], Game]] = []
     misses: int = 0
     for _ in range(1 if blind else SAMPLE):
         found: tuple[list[Move], Game] | None = candidate(rng, empties, parents)
-        if found is None or sg.position_key(found[1]) in seen:
+        if found is None or repeat_key(found[1]) in seen:
             misses += 1
         else:
             options.append(found)
@@ -188,6 +204,8 @@ def share_done() -> tuple[float, int]:
     # How far the search is through its tree, read from the moves each level of
     # search() is on: finished moves at the top, then within the current move,
     # and so on down. Also which of the two questions is being searched.
+    if sg.fast_progress:        # the C search keeps track of this itself
+        return sg.fast_progress()
     frames = []
     frame = sys._getframe()
     while frame:
@@ -259,13 +277,13 @@ def measure(moves: list[Move]) -> tuple[list[Move], float, int]:
     return moves, seconds, sg.nodes
 
 
-def load_records() -> dict[int, list[str]]:
-    # The saved rows of RECORDS, by number of open squares, each as
+def load_records(path: str = RECORDS) -> dict[int, list[str]]:
+    # The saved rows of a records file, by number of open squares, each as
     # [open, seconds, code] or [open, seconds, code, score].
     records: dict[int, list[str]] = {}
-    if os.path.exists(RECORDS):
+    if os.path.exists(path):
         score_first: bool = False       # older files put the code before the score
-        with open(RECORDS) as file:
+        with open(path) as file:
             for line in file:
                 parts: list[str] = line.split()
                 if "code" in parts:
@@ -282,33 +300,49 @@ def load_records() -> dict[int, list[str]]:
 
 
 def timing(seconds: float) -> str:
-    # 3 decimal places, or up to 5 for times too short to show with 3.
-    for places in (3, 4, 5):
+    # Five digits, so the records line up: 0.0040, 3.0300, 93.700, 393.12.
+    for places in (4, 3, 2, 1, 0):
         text: str = f"{seconds:.{places}f}"
-        if float(text):
+        if len(text.replace(".", "")) <= 5:
             break
     return text
 
 
 def save_record(empties: int, seconds: float, code: str, score: int) -> None:
-    # Keep the hardest position for each number of open squares in RECORDS.
-    # Writes only if this one takes longer than the saved one.
+    # Keep the two hardest positions for each number of open squares: the highest
+    # score in RECORDS and the next in SECOND. A beaten record moves down to SECOND.
     records: dict[int, list[str]] = load_records()
-    if empties in records and float(records[empties][1]) >= seconds:
-        return
-    records[empties] = [str(empties), timing(seconds), code, str(score)]
-    write_records(records)
+    row: list[str] = [str(empties), timing(seconds), code, str(score)]
+    old: list[str] | None = records.get(empties)
+    if old and repeat_key(replay(moves_of(old[2]))) == repeat_key(replay(moves_of(code))):
+        if len(old) > 3 and int(old[3]) >= score:
+            return              # the record again, so there is nothing to move down
+        old = None
+    if not old or len(old) < 4 or score > int(old[3]):
+        records[empties] = row
+        write_records(records)
+        if not old:
+            return
+        row = old               # offer the beaten record to SECOND
+    seconds_best: dict[int, list[str]] = load_records(SECOND)
+    held: list[str] | None = seconds_best.get(empties)
+    mine: int = int(row[3]) if len(row) > 3 else 0
+    first: tuple[int, ...] = repeat_key(replay(moves_of(records[empties][2])))
+    stale: bool = bool(held) and repeat_key(replay(moves_of(held[2]))) == first
+    if not held or stale or len(held) < 4 or mine > int(held[3]):
+        seconds_best[empties] = row
+        write_records(seconds_best, SECOND)
 
 
-def write_records(records: dict[int, list[str]]) -> None:
+def write_records(records: dict[int, list[str]], path: str = RECORDS) -> None:
     # Columns are lined up, with the code last because its length varies.
-    with open(RECORDS + ".tmp", "w") as file:       # then swap, so a crash loses nothing
+    with open(path + ".tmp", "w") as file:       # then swap, so a crash loses nothing
         file.write(f"{'open':>4}  {'seconds':>9}  {'score':>13}  code\n")
         for number in sorted(records):
             row: list[str] = records[number]
             score: str = f"{int(row[3]):,}" if len(row) > 3 else "-"
-            file.write(f"{row[0]:>4}  {row[1]:>9}  {score:>13}  {row[2]}\n")
-    os.replace(RECORDS + ".tmp", RECORDS)
+            file.write(f"{row[0]:>4}  {timing(float(row[1])):>9}  {score:>13}  {row[2]}\n")
+    os.replace(path + ".tmp", path)
 
 
 @contextmanager
@@ -396,15 +430,16 @@ def search_for(empties: int, cores: int, time_limit: float | None, tries: int | 
     # tried and seconds spent. Returns True if you asked it to stop.
     stopped: bool = False
     rng: random.Random = random.Random()
-    best: list[tuple[float, list[Move], int | None]] = []    # seconds, moves, score; hardest first
-    seen: set[sg.PositionKey] = set()
+    best: list[tuple[float, list[Move], int]] = []    # seconds, moves, score; hardest first
+    seen: set[tuple[int, ...]] = set()
     model: Model = Model()
     jobs: list[AsyncResult] = []
     tried: int = 0
     saved: list[str] | None = load_records().get(empties)
+    given = given or bool(saved) and len(saved) < 4 and bool(start)   # no score: solve it again
     if not given and saved:    # already solved: it is the one to beat
-        best.append((float(saved[1]), start, int(saved[3]) if len(saved) > 3 else None))
-        seen.add(sg.position_key(replay(start)))
+        best.append((float(saved[1]), start, int(saved[3])))
+        seen.add(repeat_key(replay(start)))
         if not brief:
             print(f"Record to beat: {describe(best[0][0], best[0][2])}  {saved[2]}")
     misses: int = 0             # tries since the last new position
@@ -422,7 +457,7 @@ def search_for(empties: int, cores: int, time_limit: float | None, tries: int | 
         if time_limit is not None:
             end = began + time_limit
         if given:  # solve this one first, so it can be built on
-            seen.add(sg.position_key(replay(start)))
+            seen.add(repeat_key(replay(start)))
             jobs.append(pool.apply_async(measure, (start,)))
         while True:
                 if stop_pressed():
@@ -449,28 +484,33 @@ def search_for(empties: int, cores: int, time_limit: float | None, tries: int | 
                         misses += wasted
                         continue
                     misses = 0
-                    seen.add(sg.position_key(found[1]))
+                    seen.add(repeat_key(found[1]))
                     jobs.append(pool.apply_async(measure, (found[0],)))
                 for job in [j for j in jobs if j.ready()]:
                     jobs.remove(job)
                     moves, seconds, score = job.get()
                     tried += 1
                     finished.append(seconds)
-                    model.learn(features(replay(moves)), seconds)
-                    if not best or seconds > best[0][0]:
+                    model.learn(features(replay(moves)), score)
+                    if not best or score > best[0][2]:
                         show([])
                         code = sg.encode(Game(), moves)
                         print(f"{describe(seconds, score)}  {code}", flush=True)
-                        save_record(empties, seconds, code, score)
                     best.append((seconds, moves, score))
-                    best.sort(key=lambda entry: entry[0], reverse=True)
+                    best.sort(key=lambda entry: entry[2], reverse=True)
                     del best[KEEP:]
+                    if any(entry[1] == moves for entry in best[:2]):     # first or second
+                        save_record(empties, seconds, sg.encode(Game(), moves), score)
                 if time.monotonic() - drawn >= 0.25:
                     drawn = time.monotonic()
                     status: str = f"{tried:,} tried. Q to stop."
                     if tries is not None:
                         left: str = eta(tried, tries, finished, cores, end - drawn)
                         status = f"{left}, {tried:,}/{tries:,} tried. Q to stop."
+                    if time_limit is not None:      # a bar for the time used up
+                        used: float = min(1.0, (drawn - began) / time_limit)
+                        filled: int = int(used * 20)
+                        status = f"time [{'#' * filled}{'-' * (20 - filled)}] {used:4.0%}  {status}"
                     show(core_bars(shared) + [status])
                 # wait only when there is enough queued, so workers are never left idle
                 if jobs and (len(jobs) >= cores * QUEUE or misses >= GIVE_UP):
