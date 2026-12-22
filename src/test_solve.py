@@ -1,21 +1,22 @@
-"""Checks solve() against a plain search with no shortcuts, then times it."""
+# Checks solve() against a plain search with no shortcuts, then times it.
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 import random, time
 from game import Game
 import solve_game as sg
+from game import Move
 
 
-def legal(g):
+def legal(g: Game) -> list[Move]:
     return [(b, c) for b in range(9) for c in range(9) if g.is_legal(b, c)]
 
 
-def brute(g):
+def brute(g: Game) -> int:
     if g.winner is not None:
         return -1
     if g.over:
         return 0
-    best = -1
+    best: int = -1
     for m in legal(g):
         g.play(*m)
         best = max(best, -brute(g))
@@ -25,19 +26,21 @@ def brute(g):
     return best
 
 
-def random_position(rng, empties):
+def random_position(rng: random.Random, empties: int) -> Game:
     while True:
-        g = Game()
+        g: Game = Game()
         while not g.over:
             if sg.playable_empties(g) <= empties:
                 return g
             g.play(*rng.choice(legal(g)))
 
 
-rng = random.Random(0)
+rng: random.Random = random.Random(0)
 for _ in range(500):
-    g = random_position(rng, rng.randint(1, 9))
+    g: Game = random_position(rng, rng.randint(1, 9))
     sg.table.clear()
+    result: int
+    move: Move
     result, move = sg.solve_now(g)
     assert result == brute(g)
     g.play(*move)
@@ -45,10 +48,10 @@ for _ in range(500):
 print("500 positions match brute force")
 
 for empties in (4, 10, 15, 20):
-    games = [random_position(rng, empties) for _ in range(20)]
-    times = []
+    games: list[Game] = [random_position(rng, empties) for _ in range(20)]
+    times: list[float] = []
     for g in games:
-        t = time.perf_counter()
+        t: float = time.perf_counter()
         sg.table.clear()
         t = time.perf_counter()
         sg.solve(g, empties)

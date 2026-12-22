@@ -1,21 +1,24 @@
+# A separate, ordinary 3x3 tic-tac-toe game in the terminal.
+# standardGrid[x][y]: x = column, y = row. Functions taking x, y expect 1-3.
+
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 from config import *
 from functions import askNumber, QuitGame
 from convert_matrix import rotateSmall
-firstMove = True
-filledXY = [-1,-1]
-gameDone = False
-pTurn = 1
-standardGrid = (
+firstMove: bool = True
+filledXY: list[int] = [-1,-1]
+gameDone: bool = False
+pTurn: int = 1
+standardGrid: tuple[list[int], ...] = (
     ([0]*3),
     ([0]*3),
     ([0]*3))
-playedX = (([0]*9))
-playedY = (([0]*9))
-currentMove = 0
+playedX: list[int] = (([0]*9))
+playedY: list[int] = (([0]*9))
+currentMove: int = 0
 
-def drawStandard():
+def drawStandard() -> None:
     for y in range(0,3):
         for x in range(0,3):
             if standardGrid[x][y] == 0:
@@ -33,7 +36,9 @@ def drawStandard():
             else:
                 print("|", end="")
 
-def checkWin(pTurn, x, y):
+# Would a mark by pTurn at (x, y) complete a line? Only the other two squares
+# of each line are checked. If so, or if the board is full, the game ends.
+def checkWin(pTurn: int, x: int, y: int) -> None:
     global gameDone
     if y == 1 and standardGrid[x-1][1] == pTurn and standardGrid[x-1][2] == pTurn:
         gameDone = True
@@ -62,7 +67,7 @@ def checkWin(pTurn, x, y):
             showMoves()
     return 
 
-def endGame():
+def endGame() -> None:
     if (pTurn == 1 and not x_and_o_numbers) or (pTurn == 2 and x_and_o_numbers):
         print("Game Over: X win")
     elif (pTurn == 2 and not x_and_o_numbers) or (pTurn == 1 and x_and_o_numbers):
@@ -71,11 +76,11 @@ def endGame():
         showMoves()
     return
 
-def makeMove():
+def makeMove() -> None:
     global currentMove
     while True:
-        x = askNumber("x: ")
-        y = askNumber("y: ")
+        x: int = askNumber("x: ")
+        y: int = askNumber("y: ")
         if standardGrid[x-1][y-1] == 0:
             break
         print("Invalid location")
@@ -89,7 +94,7 @@ def makeMove():
     switch3x3Player()
     isGameWinnable()
 
-def switch3x3Player():
+def switch3x3Player() -> None:
     global pTurn
     if pTurn == 1:
         pTurn = 2
@@ -97,13 +102,15 @@ def switch3x3Player():
         pTurn = 1
     return
     
-def playStandardTTT():
+def playStandardTTT() -> None:
     drawStandard()
     while gameDone == False:
         makeMove()
     return
 
-def isGameWinnable(): 
+# Run after the turn passes. Ends the game early if the next player has a
+# winning square, or fills in the last empty square for them.
+def isGameWinnable() -> None: 
     global filledXY
     global pTurn
     if gameDone:
@@ -119,15 +126,15 @@ def isGameWinnable():
                 checkWin(pTurn, (x + 1), (y + 1))
     return
 
-def countBlankSpaces():
-    count = 0
+def countBlankSpaces() -> int:
+    count: int = 0
     for y in range(0,3):
         for x in range(0,3):
             if standardGrid[x][y] == 0:
                 count+=1
     return count
     
-def fillStandardGrid():
+def fillStandardGrid() -> None:
     global filledXY
     for y in range(0,3):
         for x in range(0,3):
@@ -139,7 +146,7 @@ def fillStandardGrid():
                 return
     return
 
-def showMoves():
+def showMoves() -> None:
     for x in range(0,currentMove):
         print("Move ",(x+1),": (",playedX[x],", ",playedY[x],")", sep="")
     if filledXY[0] != -1: #only if the last space was filled automatically

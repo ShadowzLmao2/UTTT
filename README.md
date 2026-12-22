@@ -22,8 +22,3 @@ Number of possible gamestates per move (positions that match after rotating, fli
 - Turn 7: 3,877,983
 - Turn 8: 30,286,965
 - Turn 9: 228,174,997
-
-Difficult positions to calculate (ranked slowest to quickest):  
-1: 92388173719675798566899183948  
-2: 95756788128911922639849697944872174231  
-3: 776539455262518287246164356715422  

@@ -1,12 +1,14 @@
+# Lets the user type in a position square by square, into the state in functions.py.
+
 import functions
 from functions import askNumber, checkSmallWin, checkgameDone, grid, largeGrid
 
-def askForBoardState():
+def askForBoardState() -> None:
     #takes from 9 to 81 inputs to complete, need a better solution
     #players are 1 (moves first) and 2, 0 means nobody
     for y in range(1,4):
         for x in range(1,4):
-            winner = askNumber(f"Which player won board x{x} y{y}? (0-2): ", 0, 2)
+            winner: int = askNumber(f"Which player won board x{x} y{y}? (0-2): ", 0, 2)
             if winner != 0:
                 functions.confirmSmallWin(x, y, winner)
                 continue
