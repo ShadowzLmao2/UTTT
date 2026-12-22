@@ -2,12 +2,12 @@
 # Each record is rewritten as soon as it is solved, with the new time (even if it
 # is shorter) and the new score (positions searched, the same on every device).
 #
-#     python retest_records.py             retest every record (press Q or Ctrl+C to stop)
-#     python retest_records.py 25 27 30    only these numbers of open squares
-#     python retest_records.py 9-20        every record from 9 to 20
-#     python retest_records.py 40-30       a range backwards
-#     python retest_records.py 9-20 30,35  ranges and numbers together
-#     python retest_records.py --back      look for harder records, see below (ranges work too)
+#     python retest.py                     retest every record (press Q or Ctrl+C to stop)
+#     python retest.py 25 27 30    only these numbers of open squares
+#     python retest.py 9-20        every record from 9 to 20
+#     python retest.py 40-30       a range backwards
+#     python retest.py 9-20 30,35  ranges and numbers together
+#     python retest.py --back      look for harder records, see below (ranges work too)
 #
 # --back goes through the records from the fewest open squares up. Where one has a
 # higher score AND a longer time than the next record (which has more open
@@ -16,6 +16,7 @@
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 
+import argparse
 import time
 from collections.abc import Callable
 
@@ -215,16 +216,20 @@ def search_back(only: list[int] | None = None, order_seconds: float = 10) -> Non
     print(f"{saved} new record{'' if saved == 1 else 's'}.")
 
 
-if __name__ == "__main__":
-    back: bool = "--back" in sys.argv
-    if back:
-        sys.argv.remove("--back")
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Solve the saved records again. With no numbers, all of them.")
+    parser.add_argument("numbers", nargs="*", help="optional: only these open squares, e.g. 30 or 9-20")
+    parser.add_argument("--back", action="store_true", help="look for harder records instead")
+    args = parser.parse_args()
     try:
-        chosen: list[int] | None = parse_order(",".join(sys.argv[1:])) if sys.argv[1:] else None
+        chosen: list[int] | None = parse_order(",".join(args.numbers)) if args.numbers else None
     except ValueError:
-        print("Give numbers or ranges from 1 to 81, e.g. python retest_records.py 9-20 30")
+        parser.error("give numbers or ranges from 1 to 81, e.g. 9-20 30")
+    if args.back:
+        search_back(chosen)
     else:
-        if back:
-            search_back(chosen)
-        else:
-            retest_records(chosen)
+        retest_records(chosen)
+
+
+if __name__ == "__main__":
+    main()

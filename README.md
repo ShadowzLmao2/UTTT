@@ -170,7 +170,7 @@ python hardest_positions.py 30 --cores 6        # choose how many CPU cores
 python hardest_positions.py 30 --start CODE     # build on a position of your choice
 python hardest_positions.py 2-81 --time 60      # 60 seconds per number, then start over
 python hardest_positions.py                     # carry on where you stopped
-python retest_records.py 25 27 30               # re-time saved records (overwrites them)
+python retest.py                                 # re-time all saved records (overwrites them)
 python shorten.py CODE                          # find a shorter code for a position
 python shorten.py --records                     # shorten all saved codes
 ```

@@ -384,7 +384,7 @@ def load_records(path: str = RECORDS) -> dict[int, list[str]]:
                 if "code" in parts:
                     score_first = parts[-1] == "code"
                 for part in parts:
-                    if part.startswith("score@"):
+                    if part.startswith("score "):
                         used = float(part[6:])
                 if len(parts) not in (3, 4) or not parts[0].isdigit():
                     continue
@@ -438,7 +438,7 @@ def save_record(empties: int, seconds: float, code: str, score: int) -> None:
 def write_records(records: dict[int, list[str]], path: str = RECORDS) -> None:
     # Columns are lined up, with the code last because its length varies.
     with open(path + ".tmp", "w") as file:       # then swap, so a crash loses nothing
-        file.write(f"{'open':>4}  {'seconds':>9}  {f'score@{factor()}':>13}  code\n")
+        file.write(f"{'open':>4}  {'seconds':>9}  {f'score {factor()}':>13}  code\n")
         for number in sorted(records):
             row: list[str] = records[number]
             score: str = f"{int(row[3]):,}" if len(row) > 3 else "-"

@@ -2,6 +2,20 @@
 
 Notes for later changes to `solve_game.py`. Newest first.
 
+## 2026-12-22: ordering by safe replies, and proof-number search (both rejected)
+
+Ordering: counting only the opponent's safe replies, with two-in-a-row 40 -> 20,
+gave 13% fewer positions on 29-32 open, but 1% on four positions not used to
+choose it (and no time gain). Not kept.
+
+df-pn above the C search (exact search at 18-30 open): 2.5x to 10x fewer
+positions on one forced win, no real gain on most, and it failed to finish some
+drawn questions that alpha-beta solves in seconds. Not kept. It might be worth
+racing against alpha-beta on a second core.
+
+Re-checked, still worth keeping: table look-ahead (11% fewer positions) and
+killer moves (12% fewer), on 29-32 open.
+
 ## 2026-12-22: shorten searches from both ends (uttt.c, fast_solve.py), kept
 
 It only tried lengths from the shortest upwards, so running out of time gave
