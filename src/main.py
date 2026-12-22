@@ -25,7 +25,7 @@ def main():
                 takeMove()
             else:
                 openMove()
-    except (functions.QuitGame, KeyboardInterrupt):
+    except (functions.QuitGame, KeyboardInterrupt, EOFError):
         print("\nGame ended.")
 
 if __name__ == "__main__":

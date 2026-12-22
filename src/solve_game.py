@@ -13,7 +13,7 @@ It also tracks "dead" boards: ones a player can no longer win.
 from time import perf_counter
 from game import WINS, FULL
 
-MAX_EMPTIES = 36            # limit for the automatic hint in the GUI
+MAX_EMPTIES = 40            # limit for the automatic hint in the GUI
 HINT_SECONDS = 10           # the GUI hint gives up after this long
 MAX_TABLE = 3_000_000       # remembered positions before the table is emptied
 COMPLETES = tuple(sum(1 << c for c in range(9) if not m >> c & 1 and WINS[m | 1 << c])

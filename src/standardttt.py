@@ -1,7 +1,7 @@
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 from config import *
-from functions import askNumber
+from functions import askNumber, QuitGame
 from convert_matrix import rotateSmall
 firstMove = True
 filledXY = [-1,-1]
@@ -147,4 +147,7 @@ def showMoves():
     return
 
 if __name__ == "__main__":
-    playStandardTTT()
+    try:
+        playStandardTTT()
+    except (QuitGame, KeyboardInterrupt, EOFError):
+        print("\nGame ended.")

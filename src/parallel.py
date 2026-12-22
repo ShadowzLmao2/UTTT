@@ -23,7 +23,7 @@ def _start_worker(table_size, warm_up, ready):
         ready.value += 1
 
 
-def _work(move, state, goal):
+def _work(move, state: "tuple[int, int, int, int, int, int, int, int]", goal: int):
     sg.nodes = 0
     value = -sg.search(*state, -goal, 1 - goal)
     return move, value, sg.nodes
