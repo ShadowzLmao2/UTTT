@@ -17,7 +17,7 @@ from collections.abc import Callable
 import solve_game as sg
 from analyze import from_moves
 from game import FULL, LINES, Game, Move
-from hardest_positions import repeat_key      # the same for mirrored positions
+from hardest_pos import repeat_key      # the same for mirrored positions
 
 WIN: int = 1_000_000            # a certain win, less 1 for each move it takes
 NEAR: int = WIN - 1000          # anything past this is a certain win or loss

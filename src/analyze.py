@@ -5,6 +5,7 @@ import re
 import time
 import functions
 import parallel
+import slow_records
 import solve_game as sg
 from game import Game, WINS, FULL
 from functions import askForBoardState
@@ -90,7 +91,7 @@ def from_board() -> Game:
 
 # Run report(), stopping it if q is pressed.
 def report_until_q(game: Game, cores: int) -> None:
-    import hardest_positions as hardest     # it imports this file
+    import hardest_pos as hardest     # it imports this file
     plain = sg.check_in
     with hardest.keyboard() as pressed:
         def check_in() -> None:
@@ -124,6 +125,8 @@ def report(game: Game, cores: int = 1) -> None:
     words: dict[int, str] = {1: f"{player} wins", 0: "draw", -1: f"{player} loses"}
     print(f"Result with perfect play: {words[result]}")
     print(f"Best move: board {move[0] + 1}, square {move[1] + 1}   ({seconds:.3f} s, {sg.nodes:,} positions)")
+    if seconds >= slow_records.MIN_SECONDS and slow_records.add(empties, seconds, slow_records.code_of(game), cores):
+        print("Saved as one of the slowest positions, for benchmark.py.")
     line: list[Move]
     played: int
     line, played = [], 0

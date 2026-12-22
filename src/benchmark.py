@@ -1,5 +1,6 @@
-# Times the solver on the saved record position and a few random games at each
-# step, going further back each time.
+# Times the solver on the saved slow positions (slow_pos.txt) and a few
+# random games at each step, going further back each time. Slow random games are
+# added to the file, and with 1 core the saved times are brought up to date.
 #
 #     python benchmark.py                        default test
 #     python benchmark.py 20 25 30               choose the open-square counts
@@ -15,8 +16,8 @@ import random
 import statistics
 import threading
 import time
-import hardest_positions as hardest
 import parallel
+import slow_records
 import solve_game as sg
 from analyze import from_moves
 from game import Game
@@ -91,28 +92,30 @@ def main() -> None:
     if not all(1 <= n <= 81 for n in args.empties):
         parser.error("open squares must be 1-81")
 
-    records: dict[int, list[str]] = hardest.load_records()
+    records: dict[int, list[slow_records.Row]] = slow_records.load()
     if not args.empties:
         args.empties = sorted({24, 27, 30, 33, 36, 38, 40} | set(records))
 
     print(f"Warming up for {args.warmup:g} s...", flush=True)
     warm_up(args.warmup)
-    print("open   record   typical    slowest   unfinished random")
+    print("open   saved (slowest first)    random: typical  slowest  unfinished")
     slowest_moves: list[Move]
     slowest_time: float
     slowest_moves, slowest_time = [], 0
     try:
         for empties in args.empties:
             rng: random.Random = random.Random(args.seed * 1000 + empties)
+            saved: list[str] = []
+            for before, _, code in records.get(empties, []):
+                taken: float
+                done: bool
+                taken, done = timed_solve(from_moves(code), args.limit, args.cores, args.warmup)
+                saved.append(f"{taken:.2f}s" if done else f">{args.limit:g}s")
+                if args.cores == 1:     # an unfinished one keeps its longer time
+                    slow_records.add(empties, taken if done else max(before, taken), code)
             times: list[float]
             unfinished: int
             times, unfinished = [], 0
-            record: str = "-"
-            if empties in records:
-                taken: float
-                done: bool
-                taken, done = timed_solve(from_moves(records[empties][2]), args.limit, args.cores, args.warmup)
-                record = f"{taken:.2f}s" if done else f">{args.limit:g}s"
             for _ in range(args.games):
                 game: Game
                 moves: list[Move]
@@ -122,9 +125,11 @@ def main() -> None:
                 seconds, finished = timed_solve(game, args.limit, args.cores, args.warmup)
                 times.append(seconds)
                 unfinished += not finished
+                if args.cores == 1:
+                    slow_records.add(empties, seconds, sg.encode(Game(), moves))
                 if seconds > slowest_time:
                     slowest_time, slowest_moves = seconds, moves
-            print(f"{empties:>4}  {record:>7}  {statistics.median(times):>7.2f}s  {max(times):>7.2f}s   "
+            print(f"{empties:>4}   {' '.join(saved) or '-':<30} {statistics.median(times):>7.2f}s  {max(times):>7.2f}s   "
                   f"{unfinished}/{args.games}", flush=True)
             if unfinished > args.games / 2:
                 print("Most games ran out of time, so stopping here.")

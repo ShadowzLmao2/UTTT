@@ -136,7 +136,7 @@ fewer positions and 11-16% SLOWER. Don't retry in pure Python.
 
 ## 2026-12-21: records keep a score (not a speed change)
 
-`hardest_positions_records.txt` rows are now `open seconds code score` (old 3-column rows
+`hardest_pos_records.txt` rows are now `open seconds code score` (old 3-column rows
 still load). Score = positions searched. `retest_records.py` saves the new time
 and overwrites the score with the current solver's count.
 

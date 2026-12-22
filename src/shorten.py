@@ -1,7 +1,7 @@
 # Finds a shorter digit code for the same position.
 #
 #     python shorten.py CODE
-#     python shorten.py --records           shorten every code in hardest_positions_records.txt
+#     python shorten.py --records           shorten every code in hardest_pos_records.txt
 #     python shorten.py CODE --time 120     search for longer (default 60 s per code)
 #
 # The marks on the board fix the number of moves. The only characters that can be
@@ -18,7 +18,7 @@ import time
 import solve_game as sg
 from analyze import from_moves
 from game import Game, Move, WINS, FULL
-from hardest_positions import RECORDS, load_records, write_records
+from hardest_pos import RECORDS, load_records, write_records
 
 
 MAX_FAILED: int = 2_000_000     # remembered dead ends before they are dropped
@@ -184,7 +184,7 @@ def try_shorten(job: tuple[str, float]) -> tuple[str, bool, str]:
 def shorten_records(seconds: float) -> None:
     # Shorten each saved code. The position stays the same, so the other columns do too.
     if not os.path.exists(RECORDS):
-        print("There is no hardest_positions_records.txt yet.")
+        print("There is no hardest_pos_records.txt yet.")
         return
     records: dict[int, list[str]] = load_records()
     rows: list[list[str]] = [records[n] for n in sorted(records, reverse=True)]     # most open first
@@ -203,7 +203,7 @@ def shorten_records(seconds: float) -> None:
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description="Shorten a position's digit code.")
     parser.add_argument("code", nargs="?", help="digit code of the position")
-    parser.add_argument("--records", action="store_true", help="shorten the codes in hardest_positions_records.txt")
+    parser.add_argument("--records", action="store_true", help="shorten the codes in hardest_pos_records.txt")
     parser.add_argument("--time", type=float, default=60, help="seconds to search each code (default 60)")
     args: argparse.Namespace = parser.parse_args()
     if args.records == (args.code is not None):

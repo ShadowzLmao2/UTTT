@@ -1,4 +1,4 @@
-# Solves every position in hardest_positions_records.txt again and compares the times.
+# Solves every position in hardest_pos_records.txt again and compares the times.
 # Each record is rewritten as soon as it is solved, with the new time (even if it
 # is shorter) and the new score (positions searched, the same on every device).
 #
@@ -23,7 +23,7 @@ from collections.abc import Callable
 import solve_game as sg
 from analyze import from_moves
 from game import FULL, WINS, Game
-from hardest_positions import (keyboard, load_records, measure, moves_of, parse_order, save_record,
+from hardest_pos import (keyboard, load_records, measure, moves_of, parse_order, save_record,
                                share_done, timing, write_records)
 from shorten import shorten
 
@@ -81,8 +81,8 @@ def retest_records(only: list[int] | None = None) -> None:
         print("Nothing to retest.")
         return
 
-    print("open    saved s      now s   difference   change         score", flush=True)
     print("Press Q to stop.")
+    print("open    saved s      now s   difference   change         score", flush=True)
     plain_check_in: Callable[[], None] = sg.check_in
     saved_total: float = 0.0
     now_total: float = 0.0

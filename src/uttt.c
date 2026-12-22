@@ -387,7 +387,7 @@ EXPORT double uttt_done(int *question) {
     return done;
 }
 
-// ---- hardest_positions.py's candidates: random positions, mostly variations ----
+// ---- hardest_pos.py's candidates: random positions, mostly variations ----
 
 typedef struct { int marks[2][9], won[2], closed, player, target, winner; } Board;
 

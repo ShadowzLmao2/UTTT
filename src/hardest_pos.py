@@ -1,19 +1,19 @@
 # Looks for the hardest position to solve with a given number of open squares.
 #
-#     python hardest_positions.py 30                 press Q (or Ctrl+C) to stop and see the best
+#     python hardest_pos.py 30                 press Q (or Ctrl+C) to stop and see the best
 #                                                            press N to go on to the next number
-#     python hardest_positions.py 30 --cores 4       use 4 CPU cores
-#     python hardest_positions.py 30 --time 600     stop after 10 minutes
-#     python hardest_positions.py 30 --tries 1000   stop after solving 1000 positions
-#     python hardest_positions.py 30 --start CODE   carry on from an earlier record
+#     python hardest_pos.py 30 --cores 4       use 4 CPU cores
+#     python hardest_pos.py 30 --time 600     stop after 10 minutes
+#     python hardest_pos.py 30 --tries 1000   stop after solving 1000 positions
+#     python hardest_pos.py 30 --start CODE   carry on from an earlier record
 #
 # Several numbers: it works through them in the order written, giving each one the
 # --time and/or --tries, then starts over, until you press Q.
-#     python hardest_positions.py 2-81 --time 60
-#     python hardest_positions.py 40-30 --tries 500
-#     python hardest_positions.py 36,38,20-25 --time 600 --tries 1000   whichever comes first
-#     python hardest_positions.py                  carry on where you stopped
-# The place is saved in hardest_positions_progress.txt. Running the same list again also
+#     python hardest_pos.py 2-81 --time 60
+#     python hardest_pos.py 40-30 --tries 500
+#     python hardest_pos.py 36,38,20-25 --time 600 --tries 1000   whichever comes first
+#     python hardest_pos.py                  carry on where you stopped
+# The place is saved in hardest_pos_progress.txt. Running the same list again also
 # carries on; add --restart to go back to the beginning. A different list starts
 # at its beginning and replaces the saved place.
 #
@@ -22,9 +22,9 @@
 # when the solver changes). Most new
 # positions are made by changing the last few moves of a hard one.
 # It also learns what hard positions look like, and solves the likeliest ones first.
-# The record for each number of open squares is saved in hardest_positions_records.txt,
+# The record for each number of open squares is saved in hardest_pos_records.txt,
 # and the next search for that number carries on from it (--start overrides this).
-# The second hardest is saved in hardest_positions_second_records.txt.
+# The second hardest is saved in hardest_pos_second_records.txt.
 # It stops by itself once it can't find any new positions, which only happens when
 # there are very few of them (nearly all squares open).
 import sys
@@ -47,7 +47,7 @@ import solve_game as sg
 from analyze import from_moves
 from game import Game, Move, WINS, FULL
 
-PROGRESS: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_positions_progress.txt")
+PROGRESS: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_pos_progress.txt")
 NEEDS_TIME: int = 40        # above this many open squares a position may never finish
 KEEP: int = 10              # how many of the hardest positions to build on
 FRESH: float = 0.25         # share of positions made from a new random game
@@ -56,8 +56,8 @@ QUEUE: int = 4               # positions waiting per core
 SAMPLE: int = 16             # candidates compared to choose the next one to solve
 EXPLORE: float = 0.2         # share chosen blindly, so the guesses don't narrow too far
 LEARN_FIRST: int = 40        # results needed before the guesses are used
-RECORDS: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_positions_records.txt")
-SECOND: str = os.path.join(os.path.dirname(RECORDS), "hardest_positions_second_records.txt")
+RECORDS: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_pos_records.txt")
+SECOND: str = os.path.join(os.path.dirname(RECORDS), "hardest_pos_second_records.txt")
 
 
 def replay(moves: list[Move]) -> Game:
@@ -277,7 +277,7 @@ def core_bars(shared) -> list[str]:
 # solve time in microseconds on a standard computer. Lower means better code.
 # The position count is exact. The cost per position is measured ONCE for each
 # version of the code and saved, so the same code always gives the same score.
-SPEED: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_positions_speed.txt")
+SPEED: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_pos_speed.txt")
 STANDARD_SECONDS: float = 0.05     # reference_loop() on the standard computer
 _factor: float = 0.0
 

@@ -163,13 +163,13 @@ Press Q to stop a solve in `analyze.py`, the record search or a retest, or to st
 ## Records
 
 ```sh
-python hardest_positions.py 30                  # search until you press Q (N moves to the next number)
-python hardest_positions.py 30 --time 600       # stop after 10 minutes
-python hardest_positions.py 30 --tries 1000     # stop after solving 1000 positions
-python hardest_positions.py 30 --cores 6        # choose how many CPU cores
-python hardest_positions.py 30 --start CODE     # build on a position of your choice
-python hardest_positions.py 2-81 --time 60      # 60 seconds per number, then start over
-python hardest_positions.py                     # carry on where you stopped
+python hardest_pos.py 30                  # search until you press Q (N moves to the next number)
+python hardest_pos.py 30 --time 600       # stop after 10 minutes
+python hardest_pos.py 30 --tries 1000     # stop after solving 1000 positions
+python hardest_pos.py 30 --cores 6        # choose how many CPU cores
+python hardest_pos.py 30 --start CODE     # build on a position of your choice
+python hardest_pos.py 2-81 --time 60      # 60 seconds per number, then start over
+python hardest_pos.py                     # carry on where you stopped
 python retest.py                                 # re-time all saved records (overwrites them)
 python shorten.py CODE                          # find a shorter code for a position
 python shorten.py --records                     # shorten all saved codes
@@ -179,7 +179,7 @@ The number is how many squares are open. Add `--restart` to start a list of numb
 
 The hardest position is the one with the highest score (positions the solver searched), so luck with timing doesn't matter. The search can't check every possible position: it samples them, mostly by changing hard ones, and learns which look promising. Rotated and mirrored copies of a position already tried are skipped.
 
-The hardest position for each number is saved in `hardest_positions_records.txt` and the second hardest in `hardest_positions_second_records.txt`.
+The hardest position for each number is saved in `hardest_pos_records.txt` and the second hardest in `hardest_pos_second_records.txt`.
 
 ## Settings
 
