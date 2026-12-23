@@ -10,8 +10,8 @@
 #     python retest.py --back      look for harder records, see below (ranges work too)
 #
 # --back goes through the records from the fewest open squares up. Where one has a
-# higher score AND a longer time than the next record (which has more open
-# squares), it takes back one move in every possible way and solves each result.
+# longer time than the next record (which has more open squares), it takes back
+# one move in every possible way and solves each result.
 # Any that beats the record for its own number of open squares is saved.
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
@@ -175,12 +175,9 @@ def search_back(only: list[int] | None = None, order_seconds: float = 10) -> Non
                 if only and number not in only:
                     continue
                 row, after = records[number], records[following]
-                if len(row) < 4 or len(after) < 4:
-                    print(f"{number} or {following} open has no score yet, skipped. Retest them first.")
+                if float(row[1]) <= float(after[1]):
                     continue
-                if not (int(row[3]) > int(after[3]) and float(row[1]) > float(after[1])):
-                    continue
-                print(f"{number} open ({timing(float(row[1]))} s, score {int(row[3]):,}) is harder than {following} open. "
+                print(f"{number} open ({timing(float(row[1]))} s) takes longer than {following} open. "
                       "Taking back one move:", flush=True)
                 positions: list[Game] = moves_back(from_moves(row[2]))
                 tried: int = 0
