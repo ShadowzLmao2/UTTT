@@ -49,7 +49,7 @@ Color = tuple[int, int, int]
 Palette = tuple[Color, Color, Color]
 # For each move: 1 = the player to move can force a win, 0 = draw, -1 = loss,
 # None = unknown (too early or too slow). A move not in the dict is still being solved.
-Results = dict[Move, int | None]
+Results = MutableMapping[Move, int | None]     # a dict, or a Stored entry
 LABELS: dict[int | None, str] = {1: "Win", 0: "Draw", -1: "Loss", None: "Unknown"}
 WARN: Color = (205, 40, 40)     # marks losing moves
 
@@ -173,6 +173,22 @@ def draw_boards(screen: pygame.Surface, game: Game, colors: Palette, blind: bool
         pygame.draw.rect(screen, INK, square, px(3), border_radius=px(8))
 
 
+cursor: Move | None = None      # chosen with the arrow keys; None until one is pressed
+ARROWS: dict[int, tuple[int, int]] = {pygame.K_UP: (-1, 0), pygame.K_DOWN: (1, 0),
+                                      pygame.K_LEFT: (0, -1), pygame.K_RIGHT: (0, 1)}
+
+
+def move_cursor(game: Game, at: Move | None, key: int) -> Move:
+    # One square in the arrow's direction, crossing boards and wrapping at the
+    # edges. The first press only shows the cursor.
+    if at is None:
+        return (4 if game.target is None else game.target), 4
+    row: int = at[0] // 3 * 3 + at[1] // 3     # 0-8 down the whole big board
+    col: int = at[0] % 3 * 3 + at[1] % 3
+    row, col = (row + ARROWS[key][0]) % 9, (col + ARROWS[key][1]) % 9
+    return row // 3 * 3 + col // 3, row % 3 * 3 + col % 3
+
+
 def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = True, hints: bool = True) -> None:
     global PAPER, INK, FAINT, SCALE, CELL, GAP, BOARD, LEFT, TOP
     PAPER, INK, FAINT = THEMES[dark]
@@ -200,6 +216,9 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
     draw_boards(canvas, game, colors, blind, best if hints else [])
     screen.blit(pygame.transform.smoothscale(canvas, (width, height)), (0, 0))
     fit(width, height)      # back to window sizes, for the text and for clicks
+    if cursor is not None:      # the square chosen with the arrow keys
+        pygame.draw.rect(screen, colors[game.player], cell_rect(*cursor).inflate(px(2), px(2)),
+                         px(5), border_radius=px(9))
 
     if hints:   # a warning on losing squares, W, D or ? on the others
         for move in shown_moves(results, moves):
@@ -505,7 +524,8 @@ def draw_history(screen: pygame.Surface, game: Game, colors: Palette, hints: boo
     start: int = (last_row - history_back) * COLUMNS
     title: str = "Moves"
     if last_row:
-        title += f"  |  Turns {start + 1}-{min(start + ROWS * COLUMNS, turns)} of {turns} (Mouse Wheel)"
+        title += (f"  |  Turns {start + 1}-{min(start + ROWS * COLUMNS, turns)} of {turns}"
+                  " (Mouse Wheel or Page Up/Down)")
     screen.blit(get_font(px(22)).render(title, True, INK), (LEFT, top))
 
     history_spots.clear()
@@ -543,6 +563,7 @@ def draw_history(screen: pygame.Surface, game: Game, colors: Palette, hints: boo
 # (key, what it does) rows shown in the panel. The keys are handled in main(),
 # so change both together.
 KEYS: tuple[tuple[str, str], ...] = (
+        ("Arrows", "Choose Square"), ("Enter", "Play Square"),
         ("Ctrl+Z", "Undo"), ("R", "Restart"), ("Space", "Auto Move"),          # playing
         ("L", "Load Position"),     # Ctrl+V loads a copied one straight away
         ("I", "AI Plays"), ("+ / -", "AI Depth"),                                 # opponent
@@ -550,6 +571,18 @@ KEYS: tuple[tuple[str, str], ...] = (
         ("D", "Dark Mode"), ("C", "Color Blind"),                           # looks
         ("M", "Print Moves"), ("P", "Print Position"),                           # printing
         ("F11", "Fullscreen"), ("Esc", "Quit"))                                  # window
+
+
+# the settings in the list that can also be clicked, and the key each one stands for
+BUTTONS: dict[str, int] = {"I": pygame.K_i, "H": pygame.K_h, "T": pygame.K_t, "A": pygame.K_a,
+                           "D": pygame.K_d, "C": pygame.K_c, "F11": pygame.K_F11}
+# where each button was drawn, and its key
+button_spots: list[tuple[pygame.Rect, int]] = []
+
+
+def button_click(pos: tuple[int, int]) -> int | None:
+    # The key of the setting button at `pos`, or None.
+    return next((key for spot, key in button_spots if spot.collidepoint(pos)), None)
 
 
 # Right-hand panel: the result with perfect play, and the list of controls.
@@ -573,25 +606,36 @@ def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool,
     if can_turn(game):
         button: pygame.Rect = turn_button()
         pygame.draw.rect(screen, INK, button, px(2), border_radius=px(10))
-        caption: pygame.Surface = get_font(px(24)).render("Rotate Board", True, INK)
+        caption: pygame.Surface = get_font(px(24)).render("Rotate Board (O)", True, INK)
         screen.blit(caption, caption.get_rect(center=button.center))
 
     # the keys, listed so the last one lines up with the bottom of the board
-    top = TOP + BOARD * 3 + GAP * 2 - px(26 * (len(KEYS) + 1))
+    top = TOP + BOARD * 3 + GAP * 2 - px(22 * (len(KEYS) + 1))
     screen.blit(get_font(px(30)).render("Controls", True, INK), (x, top))
+    button_spots.clear()
     for i, (key, action) in enumerate(KEYS, 1):
-        screen.blit(get_font(px(22)).render(key, True, INK), (x, top + px(8 + i * 26)))
-        screen.blit(get_font(px(22)).render(action, True, INK), (x + px(70), top + px(8 + i * 26)))
+        row: int = top + px(7 + i * 22)
+        spots: list[tuple[pygame.Rect, int]] = []
+        if key in BUTTONS:          # the whole row is the button
+            spots.append((pygame.Rect(x - px(5), row, px(SIDE - 20), px(20)), BUTTONS[key]))
+        elif key == "+ / -":        # one small button for each
+            spots.append((pygame.Rect(x + px(16), row, px(20), px(20)), pygame.K_MINUS))
+            spots.append((pygame.Rect(x - px(5), row, px(18), px(20)), pygame.K_EQUALS))
+        for spot, code in spots:
+            pygame.draw.rect(screen, FAINT, spot, px(1), border_radius=px(5))
+            button_spots.append((spot, code))
+        screen.blit(get_font(px(22)).render(key, True, INK), (x, top + px(8 + i * 22)))
+        screen.blit(get_font(px(22)).render(action, True, INK), (x + px(70), top + px(8 + i * 22)))
         states: dict[str, bool] = {"H": hints, "T": top_left, "A": game.auto_draw, "D": dark, "C": blind,
                                    "F11": bool(screen.get_flags() & pygame.FULLSCREEN)}
         if key in states:           # on/off in a column of their own
             state: str = "On" if states[key] else "Off"
-            screen.blit(get_font(px(22)).render(state, True, INK), (x + px(168), top + px(8 + i * 26)))
+            screen.blit(get_font(px(22)).render(state, True, INK), (x + px(168), top + px(8 + i * 22)))
         if key in ("I", "+ / -"):
             side: str = "Off" if ai_side is None else ("X", "O", "Both")[ai_side]
             if key == "+ / -":
                 side = str(ai_depth)
-            screen.blit(get_font(px(22)).render(side, True, INK), (x + px(168), top + px(8 + i * 26)))
+            screen.blit(get_font(px(22)).render(side, True, INK), (x + px(168), top + px(8 + i * 22)))
 
 
 entry: str | None = None    # what is typed in the "load position" box, None if it is closed
@@ -1021,7 +1065,7 @@ def go_back(game: Game, keep: int) -> None:
 
 # Open the window and run the event loop until Esc or the window is closed.
 def main() -> None:
-    global top_left, ai_side, ai_depth, entry, history_back
+    global top_left, ai_side, ai_depth, entry, history_back, cursor
     if sys.platform == "win32":  # stop Windows display scaling from blurring the window
         import ctypes
         try:    # handles screens with different scaling (Windows 8.1 and later)
@@ -1045,12 +1089,18 @@ def main() -> None:
     solver: Solver = Solver()
     changed: bool = True
     opponent: Opponent = Opponent()
+    position: tuple[int, int | None] = (0, None)    # moves played and target, last drawn
     while True:
         reply: Move | None = opponent.update(game, ai_side, ai_depth)
         if reply:
             game.play(*reply)
             changed = True
             opponent.update(game, ai_side, ai_depth)    # it is no longer the computer's turn
+        if position != (len(game.history), game.target):
+            position = (len(game.history), game.target)
+            # follow play to the board that must be used next
+            if cursor is not None and game.target is not None and cursor[0] != game.target:
+                cursor = game.target, 4
         if changed:             # show the move before any solving starts
             draw(screen, game, blind, dark, hints)
             pygame.display.flip()
@@ -1078,12 +1128,17 @@ def main() -> None:
         changed = event.type != pygame.NOEVENT
         loaded: Game | None = None
         # Input: left click plays a move, keys are listed in KEYS.
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and entry is None:
+            pressed: int | None = button_click(event.pos)
+            if pressed is not None:     # a button does what its key does
+                event = pygame.event.Event(pygame.KEYDOWN, key=pressed, mod=0, unicode="")
         if event.type == pygame.QUIT:
             break
         if entry is not None:       # the box takes all the input while it is open
             if event.type == pygame.KEYDOWN:
                 loaded = type_entry(event)
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            cursor = None
             keep: int | None = history_click(event.pos)
             if keep is not None:
                 go_back(game, keep)
@@ -1105,6 +1160,17 @@ def main() -> None:
                 # against the computer, go back to your own turn
                 while game.history and game.player == ai_side:
                     game.undo()
+            elif event.key in ARROWS:
+                cursor = move_cursor(game, cursor, event.key)
+            elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                if cursor is not None and not computers_turn and game.is_legal(*cursor):
+                    game.play(*cursor)
+            elif event.key == pygame.K_o:
+                if can_turn(game):
+                    game = turn(game)
+                    cursor = None
+            elif event.key in (pygame.K_PAGEUP, pygame.K_PAGEDOWN):
+                history_back += 1 if event.key == pygame.K_PAGEUP else -1
             elif event.key == pygame.K_SPACE:
                 if not game.over and not computers_turn:
                     game.play(*pick_move(game))

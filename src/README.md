@@ -63,6 +63,7 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | Action | Result |
 |---|---|
 | Left click a square | Play a move |
+| Left click a setting in the controls list | Switch it, the same as its key (`-` and `+` change the AI depth) |
 | Left click a move in the history | Go back to the position after that move (later moves are removed) |
 | Mouse wheel | Scroll the move history |
 
@@ -70,6 +71,10 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 
 | Key | Action |
 |---|---|
+| Arrow keys | Choose a square (the first press shows the cursor) |
+| Enter | Play the chosen square |
+| O | Rotate Board, when the button is showing |
+| Page Up / Page Down | Scroll the move history |
 | Ctrl+Z | Undo |
 | R | Restart |
 | Space | Auto move: a winning move if one is found, or a drawing move if a draw is best. Otherwise a move not known to lose, if there is one |
@@ -163,16 +168,18 @@ Press Q to stop a solve in `analyze.py`, the record search or a retest, or to st
 ## Records
 
 ```sh
-python hardest_pos.py 30                  # search until you press Q (N moves to the next number)
+python hardest_pos.py 30                  # search until you press Q (N finishes up and moves on; N again skips)
 python hardest_pos.py 30 --time 600       # stop after 10 minutes
 python hardest_pos.py 30 --tries 1000     # stop after solving 1000 positions
 python hardest_pos.py 30 --cores 6        # choose how many CPU cores
 python hardest_pos.py 30 --start CODE     # build on a position of your choice
+python hardest_pos.py 30 --no-shorten     # do not shorten new record codes (on by default)
 python hardest_pos.py 2-81 --time 60      # 60 seconds per number, then start over
+python hardest_pos.py 9-45 --time 600 --split 3   # three numbers at once, sharing the cores
 python hardest_pos.py                     # carry on where you stopped
 python retest.py                                 # re-time all saved records (overwrites them)
 python shorten.py CODE                          # find a shorter code for a position
-python shorten.py --records                     # shorten all saved codes
+python shorten.py                               # shorten all saved codes
 ```
 
 The number is how many squares are open. Add `--restart` to start a list of numbers from the beginning again.

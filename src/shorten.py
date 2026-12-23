@@ -1,7 +1,7 @@
 # Finds a shorter digit code for the same position.
 #
 #     python shorten.py CODE
-#     python shorten.py --records           shorten every code in hardest_pos_records.txt
+#     python shorten.py                     shorten every code in hardest_pos_records.txt
 #     python shorten.py CODE --time 120     search for longer (default 60 s per code)
 #
 # The marks on the board fix the number of moves. The only characters that can be
@@ -202,13 +202,13 @@ def shorten_records(seconds: float) -> None:
 
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description="Shorten a position's digit code.")
-    parser.add_argument("code", nargs="?", help="digit code of the position")
+    parser.add_argument("code", nargs="?", help="digit code of the position (none: shorten all the records)")
     parser.add_argument("--records", action="store_true", help="shorten the codes in hardest_pos_records.txt")
     parser.add_argument("--time", type=float, default=60, help="seconds to search each code (default 60)")
     args: argparse.Namespace = parser.parse_args()
-    if args.records == (args.code is not None):
-        parser.error("give either a CODE or --records")
-    if args.records:
+    if args.records and args.code is not None:
+        parser.error("give either a CODE or --records, not both")
+    if args.code is None:
         shorten_records(args.time)
         return
     try:
