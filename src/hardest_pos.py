@@ -22,9 +22,9 @@
 # carries on; add --restart to go back to the beginning. A different list starts
 # at its beginning and replaces the saved place.
 #
-# Hardness is the score: the number of positions the solver searches, starting with
-# an empty table. Unlike the time, it doesn't change with luck or the device (only
-# when the solver changes). Most new
+# Hardness is the score: how long the position takes to solve, worked out by
+# counting the solver's work instead of timing it, so luck and the computer make
+# no difference. Most new
 # positions are made by changing the last few moves of a hard one.
 # It also learns what hard positions look like, and solves the likeliest ones first.
 # The record for each number of open squares is saved in hardest_pos_records.txt,
@@ -281,13 +281,31 @@ def core_bars(shared, empties: int) -> list[str]:
 
 
 # ---- the score ----
-# score = positions searched x the code's cost per position. It is the estimated
-# solve time in microseconds on a standard computer. Lower means better code.
-# The position count is exact. The cost per position is measured ONCE for each
-# version of the code and saved, so the same code always gives the same score.
+# score = the estimated solve time, in microseconds on a standard computer.
+# It is built from counts of the solver's work, which are exactly the same on every
+# run and every computer. Positions differ in how long each step takes, so each
+# kind of work has its own weight (fitted to timings; this predicts solve time
+# about twice as well as counting positions).
+# The counts are then scaled by the speed of this version of the code, measured
+# ONCE and saved in SPEED. Keep that file with the code, so that other computers
+# use the same figure. Lower scores for a position mean better code.
+EXPANDED_NS: float = 124.0      # a position whose moves had to be listed
+PROBE_NS: float = 289.0         # a table look-up made ahead of searching
+POSITION_NS: float = 161.0      # per position, when the counts above are missing
 SPEED: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_pos_speed.txt")
 STANDARD_SECONDS: float = 0.05     # reference_loop() on the standard computer
 _factor: float = 0.0
+
+
+def work() -> float:
+    # Seconds of standard work since the counts were last zeroed.
+    if sg.expanded:
+        return (EXPANDED_NS * sg.expanded + PROBE_NS * sg.probes) * 1e-9
+    return POSITION_NS * sg.nodes * 1e-9    # Python solver, or a C build that is out of date
+
+
+def reset_work() -> None:
+    sg.nodes = sg.expanded = sg.probes = 0
 
 
 def code_version() -> str:
@@ -296,12 +314,12 @@ def code_version() -> str:
     digest = hashlib.sha256(b"C" if sg.shared else b"Python")
     names: list[str] = ["solve_game.py"]
     if sg.shared:
-        names += ["uttt.c", "fast_solve.py", "uttt.dll" if os.name == "nt" else "uttt.so"]
+        names += ["uttt.c", "fast_solve.py"]    # not the built file, which differs between computers
     for name in names:
         path: str = os.path.join(here, name)
         if os.path.exists(path):
             with open(path, "rb") as file:
-                digest.update(file.read())
+                digest.update(file.read().replace(b"\r\n", b"\n"))
     return digest.hexdigest()[:16]
 
 
@@ -315,7 +333,8 @@ def reference_loop() -> None:
 
 
 def measure_speed() -> float:
-    # Microseconds (on the standard computer) per position searched.
+    # How long this code really takes compared with what work() predicts, allowing
+    # for the speed of this computer.
     print("Measuring the speed of this version of the solver (done once)...", flush=True)
     rng: random.Random = random.Random(1)
     wanted: list[int] = [34] * 8 + [37] * 3 if sg.shared else [28] * 8
@@ -334,17 +353,17 @@ def measure_speed() -> float:
         start: float = time.perf_counter()
         reference_loop()
         standard = min(standard, time.perf_counter() - start)
-        sg.nodes = 0
+        reset_work()
         seconds: float = 0.0
         for game in games:
             sg.table.clear()
             start = time.perf_counter()
             sg.solve_now(game)
             seconds += time.perf_counter() - start
-        solver = min(solver, seconds / sg.nodes)
+        solver = min(solver, seconds / work())
     sg.table.clear()
-    sg.nodes = 0
-    return solver * 1e6 * STANDARD_SECONDS / standard
+    reset_work()
+    return solver * STANDARD_SECONDS / standard
 
 
 def factor() -> float:
@@ -367,7 +386,7 @@ def measure(moves: list[Move]) -> tuple[list[Move], float, int]:
     rate: float = factor()      # before solving, as measuring uses the solver
     # Runs in a worker. Solve one position and report its time and score.
     sg.table.clear()
-    sg.nodes = 0
+    reset_work()
     if progress:
         progress[slot + 1] = progress[slot + 2] = 0
         progress[slot] = time.monotonic()
@@ -376,7 +395,7 @@ def measure(moves: list[Move]) -> tuple[list[Move], float, int]:
     seconds: float = time.perf_counter() - start
     if progress:
         progress[slot] = 0
-    return moves, seconds, max(1, round(sg.nodes * rate))
+    return moves, seconds, max(1, round(work() * rate * 1e6))
 
 
 def solve_queued(moves: list[Move]) -> tuple[list[Move], float, int] | None:
@@ -390,15 +409,18 @@ def load_records(path: str = RECORDS) -> dict[int, list[str]]:
     records: dict[int, list[str]] = {}
     if os.path.exists(path):
         score_first: bool = False       # older files put the code before the score
-        used: float = 1.0               # their speed; 1 = scores are plain position counts
+        used: float = 1.0               # their speed
+        counted: bool = True            # older scores counted positions
         with open(path) as file:
             for line in file:
                 parts: list[str] = line.split()
                 if "code" in parts:
                     score_first = parts[-1] == "code"
                 for name, value in zip(parts, parts[1:]):
-                    if name == "score" and value != "code":   # the header: score <speed>
-                        used = float(value)
+                    if name == "work" and value != "code":      # the header: work <speed>
+                        used, counted = float(value), False
+                    elif name == "score" and value != "code":   # the older score, from positions
+                        used, counted = float(value), True
                 if len(parts) not in (3, 4) or not parts[0].isdigit():
                     continue
                 if score_first and len(parts) == 4:
@@ -408,6 +430,8 @@ def load_records(path: str = RECORDS) -> dict[int, list[str]]:
                         parts.append(score.replace(",", ""))
                 if len(parts) == 4:     # restate the score at this code's speed
                     stored: float = float(parts[3].replace(",", ""))
+                    if counted:     # roughly, until retest.py measures it properly
+                        stored *= POSITION_NS / 1000
                     parts[3] = str(max(1, round(stored * factor() / used)))
                 records[int(parts[0])] = parts
     return records
@@ -453,7 +477,7 @@ def save_record(empties: int, seconds: float, code: str, score: int) -> bool:
 def write_records(records: dict[int, list[str]], path: str = RECORDS) -> None:
     # Columns are lined up, with the code last because its length varies.
     with open(path + ".tmp", "w") as file:       # then swap, so a crash loses nothing
-        file.write(f"{'open':>4}  {'seconds':>9}  {f'score {factor()}':>13}  code\n")
+        file.write(f"{'open':>4}  {'seconds':>9}  {f'work {factor()}':>13}  code\n")
         for number in sorted(records):
             row: list[str] = records[number]
             score: str = f"{int(row[3]):,}" if len(row) > 3 else "-"

@@ -40,6 +40,20 @@ static void *table_memory;                   // what table points into, for free
 static u64 buckets;                         // a power of 2, two entries in each
 static int abort_all;                       // set to stop every thread
 
+// Positions near the end of the game are most of what is searched, and there is
+// little below each of them. They get a table small enough to stay in the CPU's
+// cache, which saves waiting on memory.
+#ifndef SPLIT
+#define SPLIT 63            // squares filled above which a position goes there
+#endif
+#ifndef SMALL_BITS
+#define SMALL_BITS 14       // 2^14 buckets of 32 bytes: 512 KB
+#endif
+static Entry small_table[2 << SMALL_BITS];
+static inline Entry *bucket(u64 h, int depth) {
+    return depth > SPLIT ? small_table + 2 * (h & ((1 << SMALL_BITS) - 1)) : table + 2 * (h & (buckets - 1));
+}
+
 static inline int board_of(Sq s, int b) {
     return (int)((b < 7 ? s.lo >> 9 * b : s.hi >> 9 * (b - 7)) & FULL);
 }
@@ -121,6 +135,7 @@ static inline void store(Entry *e, Print f, int low, int high, int move, int dep
 // which was costing time at every position.
 typedef struct {
     u64 nodes;
+    u64 expanded, probes;       // for the score: see uttt_work()
     int (*check)(void);         // returns nonzero to stop the search
     int stopped, ply, root_beta, killers[10];
     int at_move[LEVELS], move_count[LEVELS];
@@ -146,6 +161,7 @@ static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int my_wo
         add_bits(&theirs, b, FULL);
     } else if (!WINS[FULL & ~m]) their_dead |= bit;
     if (!WINS[FULL & ~my_dead] && !WINS[FULL & ~their_dead]) return 0 >= beta;
+    int depth = __builtin_popcountll(mine.lo | theirs.lo) + __builtin_popcountll(mine.hi | theirs.hi);
     int useless = my_dead & their_dead & ~closed;
     if (useless) {
         u64 lo = (mine.lo | theirs.lo) & SQUARES[useless].lo, hi = (mine.hi | theirs.hi) & SQUARES[useless].hi;
@@ -155,7 +171,7 @@ static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int my_wo
     u64 a = theirs.lo, b_key = mine.lo;     // the child is seen from the opponent
     u64 c_key = theirs.hi | mine.hi << 18 | (u64)(target + 1) << 36;
     Print f = fingerprint(a, b_key, c_key);
-    Entry *e = table + 2 * (f.h & (buckets - 1));
+    Entry *e = bucket(f.h, depth);
     for (int i = 0; i < 2; i++) {
         Entry x = get_entry(&e[i]);
         if (same(x, f)) return -((int)(x.data >> 43 & 3) - 1) >= beta;
@@ -188,7 +204,8 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
     u64 a = k_mine.lo, b_key = k_theirs.lo;
     u64 c_key = k_mine.hi | k_theirs.hi << 18 | (u64)(target + 1) << 36;
     Print f = fingerprint(a, b_key, c_key);
-    Entry *e = table + 2 * (f.h & (buckets - 1));
+    int depth = __builtin_popcountll(taken.lo) + __builtin_popcountll(taken.hi);   // squares filled
+    Entry *e = bucket(f.h, depth);
 
     int low = -1, high = 1, first = -1;
     u64 found = 0;
@@ -210,7 +227,6 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
 
     // squares where the opponent could win the whole game with their next move
     int threat[9] = {0}, threat_boards = 0;
-    int depth = __builtin_popcountll(taken.lo) + __builtin_popcountll(taken.hi);   // squares filled
     for (int m = COMPLETES[their_won] & ~closed; m; m &= m - 1) {
         int b = low_bit(m);
         threat[b] = COMPLETES[board_of(theirs, b)] & ~board_of(taken, b);
@@ -220,6 +236,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
     // score the moves, leaving out those that let the opponent win at once
     int finishing = COMPLETES[my_won], last = th->killers[target + 1], count = 0;
     int scored[81];
+    th->expanded++;
     for (int boards = target < 0 ? FULL & ~closed : 1 << target; boards; boards &= boards - 1) {
         int b = low_bit(boards);
         int m = board_of(mine, b), used = m | board_of(theirs, b);
@@ -250,6 +267,9 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
                     score += 10;
                 } else if (threat[c]) continue;
                 score -= 10 * (9 - FILLED[board_of(taken, c)]);
+                // try early the moves that let the reply threaten to win that board:
+                // over many positions this needs fewer searched
+                if (COMPLETES[board_of(theirs, c)] & ~board_of(taken, c) & ~(b == c ? 1 << c : 0)) score += 12;
             }
             if (move == last) score += 10;
             if (move == first) score += 10000;
@@ -267,6 +287,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
     if (depth <= LOOK_AHEAD)
         for (int i = 0; i < count; i++) {
             int move = scored[i] & 127;
+            th->probes++;
             if (known_good(mine, theirs, my_dead, their_dead, my_won, their_won, closed, move, beta)) {
                 store(e, f, beta, high, move, depth);
                 if (root_move) *root_move = move;
@@ -343,12 +364,21 @@ EXPORT int uttt_init(u64 entries) {
 }
 
 EXPORT void uttt_clear(void) {
+    memset(small_table, 0, sizeof small_table);
     // fresh zeroed memory is much quicker than zeroing the whole table
     if (!new_table(buckets) && table) memset(table, 0, buckets * 2 * sizeof *table);
 }
 
 EXPORT void uttt_abort(int on) {
     __atomic_store_n(&abort_all, on, __ATOMIC_RELAXED);
+}
+
+// The work this thread has done since the last call: positions whose moves had
+// to be listed, and table look-ups made ahead of searching. Then starts again.
+EXPORT void uttt_work(u64 *out) {
+    out[0] = thread.expanded;
+    out[1] = thread.probes;
+    thread.expanded = thread.probes = 0;
 }
 
 EXPORT void uttt_new_solve(void) {

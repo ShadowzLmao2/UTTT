@@ -13,6 +13,8 @@ The goal is to create opening theory and include the already solved endgame code
 - [Saving results](#saving-results)
 - [Analysis tools](#analysis-tools)
 - [Records](#records)
+- [Slowest positions](#slowest-positions)
+- [Files](#files)
 - [Settings](#settings)
 - [Notation](#notation)
 - [Number of positions](#number-of-positions)
@@ -104,6 +106,8 @@ With top left on, only one of each set of rotated or mirrored moves is highlight
 - When the AI plays both sides, undoing or clicking the history switches it off.
 - Turn hints off (H) so the results do not give the answers away.
 
+The solver first checks every move for a win, so wins show early. A move that is not one says "No Win" until it is known to be a draw or a loss.
+
 The GUI keeps checking the other moves after it finds a win. To stop at the first win, set `stop_at_win = True` in `config.py`.
 
 ## Saving results
@@ -161,11 +165,15 @@ python test_solve.py                          # check the answers are still corr
 python benchmark.py                           # default timing test
 python benchmark.py 30 33 36 --cores 6        # choose open squares and CPU cores
 python benchmark.py --games 20 --limit 60     # more games, longer time limit
+python benchmark.py --seed 2                  # different random games
+python benchmark.py --warmup 5                # warm up for longer (0 turns it off)
 ```
 
 Press Q to stop a solve in `analyze.py`, the record search or a retest, or to stop `prove.py`. Use Ctrl+C to stop `lookahead.py` and `benchmark.py`.
 
 ## Records
+
+### Find hard positions
 
 ```sh
 python hardest_pos.py 30                  # search until you press Q (N finishes up and moves on; N again skips)
@@ -175,18 +183,65 @@ python hardest_pos.py 30 --cores 6        # choose how many CPU cores
 python hardest_pos.py 30 --start CODE     # build on a position of your choice
 python hardest_pos.py 30 --no-shorten     # do not shorten new record codes (on by default)
 python hardest_pos.py 2-81 --time 60      # 60 seconds per number, then start over
-python hardest_pos.py 9-45 --time 600 --split 3   # three numbers at once, sharing the cores
+python hardest_pos.py 40-30 --tries 500   # count down
+python hardest_pos.py 36,38,20-25 --time 600 --tries 1000   # whichever limit comes first
+python hardest_pos.py 9-45 --time 600 --split 3             # three numbers at once, sharing the cores
 python hardest_pos.py                     # carry on where you stopped
-python retest.py                                 # re-time all saved records (overwrites them)
-python shorten.py CODE                          # find a shorter code for a position
-python shorten.py                               # shorten all saved codes
 ```
 
-The number is how many squares are open. Add `--restart` to start a list of numbers from the beginning again.
+The number is how many squares are open. Add `--restart` to start a list of numbers from the beginning again. Progress is saved in `hardest_pos_progress.txt`.
 
-The hardest position is the one with the highest score (positions the solver searched), so luck with timing doesn't matter. The search can't check every possible position: it samples them, mostly by changing hard ones, and learns which look promising. Rotated and mirrored copies of a position already tried are skipped.
+The search cannot check every possible position. It samples them, mostly by changing hard ones, and learns which look promising. Rotated and mirrored copies of a position already tried are skipped.
 
 The hardest position for each number is saved in `hardest_pos_records.txt` and the second hardest in `hardest_pos_second_records.txt`.
+
+### Score
+
+The score estimates how long a position takes to solve, in microseconds on a standard computer. The hardest position is the one with the highest score.
+
+It is worked out from counts of the solver's work instead of a stopwatch, so it does not change with luck. It is an estimate: positions with close scores may time in the other order.
+
+- The speed of each version of the code is measured once and saved in `hardest_pos_speed.txt`. Close other programs while it measures.
+- Copy that file with the code so another computer gives the same scores. Both computers need the C solver built.
+- For the same position, a lower score means better code. Differences of a few percent between versions are not reliable.
+- After changing `uttt.c`, run `python build.py` before measuring anything.
+
+### Retest
+
+```sh
+python retest.py                 # solve every record again
+python retest.py 25 27 30        # only these numbers of open squares
+python retest.py 9-20            # a range
+python retest.py 40-30           # a range backwards
+python retest.py 9-20 30,35      # ranges and numbers together
+python retest.py --back          # look for harder records
+python retest.py --back 9-28     # the same, for a range
+python retest.py --fill          # improve outlier records
+python retest.py --fill 20-35 --time 300   # a range, up to 300 s on each
+```
+
+Retesting **overwrites** each record's time and score, even if the new time is shorter. Copy the records file first to keep the old values.
+
+With `--back`, wherever a record takes longer than the next one (which has more open squares), one move is taken back in every possible way and each result is solved. Any that beats a record is saved.
+
+With `--fill`, an outlier is a record with a lower score than one with fewer open squares, or a missing number. X's and O's are removed from a harder record above it until the open squares match, and any harder result is saved. If that is not enough, it changes the last moves of hard records until the time runs out.
+
+### Shorten codes
+
+```sh
+python shorten.py CODE               # find a shorter code for a position
+python shorten.py                    # shorten all record codes
+python shorten.py CODE --time 120    # search longer (default 60 s per code)
+```
+
+## Slowest positions
+
+`slow_pos.txt` keeps up to 3 of the slowest positions for each number of open squares, with the time, CPU cores used and code. A new one needs at least 1 second.
+
+- `analyze.py` adds a position that takes that long to solve.
+- `benchmark.py` times the saved positions again, and adds slow random ones. It only updates the file when using 1 core.
+
+These are ranked by measured time, so unlike the score they depend on the computer and vary between runs.
 
 ## Settings
 
@@ -233,3 +288,24 @@ Possible positions after each turn. Positions that match after rotating, flippin
 | 7 | 3,877,983 |
 | 8 | 30,286,965 |
 | 9 | 228,174,997 |
+
+## Files
+
+| File | What it holds |
+|---|---|
+| `game.py` | Rules of the game |
+| `solve_game.py` | The exact solver |
+| `uttt.c` | The same search in C |
+| `fast_solve.py`, `build.py` | Build and use the C solver |
+| `parallel.py` | Solving on several CPU cores |
+| `gui.py` | The window |
+| `main.py`, `functions.py`, `standardttt.py` | Terminal games |
+| `analyze.py` | Solve one position |
+| `lookahead.py` | Rate moves a few turns ahead |
+| `prove.py` | Build a table of best moves |
+| `hardest_pos.py`, `retest.py`, `shorten.py` | Records |
+| `slow_records.py` | Keeps the slowest positions |
+| `benchmark.py`, `test_solve.py` | Timing and correctness tests |
+| `cloud.py` | Keeps GUI results on GitHub |
+| `config.py` | Settings |
+| `OPTIMIZATION_LOG.md` | Notes on past speed changes |

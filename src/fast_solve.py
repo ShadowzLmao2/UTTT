@@ -131,6 +131,11 @@ def install(sg) -> None:
         if catch:
             signal.signal(signal.SIGINT, plain)
         sg.nodes += searched
+        if hasattr(lib, "uttt_work"):      # for the score; an old build lacks it
+            done = (u64 * 2)()
+            lib.uttt_work(done)
+            sg.expanded += done[0]
+            sg.probes += done[1]
         if error:
             raise error[0]
         # solve_game reads the best move at the root from its own table

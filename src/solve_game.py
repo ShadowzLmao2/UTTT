@@ -90,6 +90,8 @@ ENTRIES: tuple[tuple[tuple[Entry, ...], ...], ...] = tuple(tuple(tuple((low, hig
 
 table: dict[int, Entry] = {}                  # position -> (lowest possible, highest possible, best move)
 nodes: int = 0
+expanded: int = 0           # counted by the C solver only, for the score
+probes: int = 0
 deadline: float = float("inf")     # search() gives up after this time
 pause_at: float = float("inf")     # search() next rests at this time (inf = never)
 
@@ -394,6 +396,23 @@ def solve(game: Game, max_empties: int = MAX_EMPTIES, seconds: float = float("in
     pause_at = perf_counter() + WORK_SECONDS if throttle else float("inf")
     try:
         return solve_now(game)
+    except OutOfTime:
+        return None
+    finally:
+        deadline = pause_at = float("inf")
+
+
+def reaches(game: Game, goal: int, seconds: float = float("inf"), throttle: bool = False) -> bool | None:
+    # One half of solve(): can the player to move get at least `goal` (1 a win,
+    # 0 a draw)? None if the game is over or no answer is found within `seconds`.
+    global deadline, pause_at
+    if game.over:
+        return None
+    killers[:] = [-1] * 10
+    deadline = perf_counter() + seconds
+    pause_at = perf_counter() + WORK_SECONDS if throttle else float("inf")
+    try:
+        return value(game, goal - 1, goal) >= goal
     except OutOfTime:
         return None
     finally:

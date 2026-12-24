@@ -3,7 +3,7 @@
 # Rules live in game.py, solving in solve_game.py. This file only draws and handles input.
 #
 # Flow: main() waits for an event -> changes `game` or a setting -> draw().
-# Solving: Solver runs solve() in a second process, one move at a time, and puts
+# Solving: Solver runs reaches() in a second process, one move at a time, and puts
 # each answer in `solved`, which draw() and the side panels read.
 #
 # Numbering: boards and cells are 0-8, row by row (as in game.py). Players: 0 = X, 1 = O.
@@ -33,7 +33,7 @@ import cloud
 from analyze import from_moves
 from config import auto_draw as AUTO_DRAW, stop_at_win as STOP_AT_WIN, save_evaluations as SAVE_EVALUATIONS, github_evaluations as REPOSITORY
 from game import Game, WINS
-from solve_game import MAX_EMPTIES, encode, playable_empties, position_key, solve
+from solve_game import MAX_EMPTIES, encode, playable_empties, position_key, reaches
 
 from multiprocessing.pool import AsyncResult, Pool
 from game import Move
@@ -441,9 +441,14 @@ def draw_moves(screen: pygame.Surface, game: Game, colors: Palette) -> None:
         return
     results: Results = view_results(game)
     moves = shown_moves(results, moves)
-    # Win, then Draw, then Unknown and unsolved, then Loss
-    order: dict[int | None, int] = {1: 0, 0: 1, None: 2, -1: 3}
-    moves.sort(key=lambda m: order[results.get(m)])
+    filed: Stored = stored(game)
+
+    def not_a_win(move: Move) -> bool:      # draw or loss, not yet known which
+        return results.get(move) is None and (filed.key, filed.code(move)) in no_win
+
+    # Win, then Draw, then Unknown and unsolved, then No Win, then Loss
+    order: dict[int | None, int] = {1: 0, 0: 1, None: 2, -1: 4}
+    moves.sort(key=lambda m: 3 if not_a_win(m) else order[results.get(m)])
 
     left: int = px(12)
     width: int = LEFT - px(24)          # all the space beside the board
@@ -472,6 +477,8 @@ def draw_moves(screen: pygame.Surface, game: Game, colors: Palette) -> None:
         y: int = top + row * row_height
         value: int | None = results.get(move)
         label: str = LABELS[value] if move in results else "..."
+        if not_a_win(move):
+            label = "No Win"
         color: Color = WARN if value == -1 else colors[game.player] if value == 1 else INK
         if compact:
             name: str = f"{move[0] + 1}-{move[1] + 1}"
@@ -717,6 +724,9 @@ solving_move: int | None = None     # how many moves had been played in the posi
 # one entry, filed as the top left version: key -> pairs of bytes (move, result).
 # Read and write it through stored().
 solved: dict[int, bytearray] = {}
+# Moves known not to win, though not yet whether they draw or lose. They are filed
+# like `solved`, as (position, move), and are never saved: only results are.
+no_win: set[tuple[int, int]] = set()
 VALUES: tuple[int | None, ...] = (-1, 0, 1, None)
 
 
@@ -927,8 +937,10 @@ class Solver:
         self.newest: PositionKey | None = None  # the position on the board
         self.back: Game                         # a copy that steps back through the game
         self.job: AsyncResult | None = None     # the move being solved
-        self.current: tuple[Move, Game, int]    # its move, position and try number
-        self.todo: list[tuple[Move, Game, int]] = []
+        # its move, position, try number and question (see solve_game.reaches): 0 asks
+        # whether the reply can at least draw, and if so 1 asks whether it can win
+        self.current: tuple[Move, Game, int, int]
+        self.todo: list[tuple[Move, Game, int, int]] = []
         self.throttle: bool = False
 
     def update(self, game: Game) -> bool:
@@ -942,15 +954,21 @@ class Solver:
 
         if self.job and self.job.ready():
             results: Results = stored(self.back)
-            answer: tuple[int, Move] | None = self.job.get()
-            move, after, tries = self.current
+            answer: bool | None = self.job.get()
+            move, after, tries, goal = self.current
             self.job = None
-            if answer:      # the answer is for the opponent, so flip it
-                results[move], new = -answer[0], True
-            else:
+            if answer is None:          # out of time
                 if tries + 1 >= len(TRIES):
                     results[move], new = None, True
-                self.todo.append((move, after, tries + 1))  # back of the queue
+                self.todo.append((move, after, tries + 1, goal))    # back of the queue
+            elif goal == 1:             # the reply wins, or else the best it has is a draw
+                results[move], new = -1 if answer else 0, True
+            elif not answer:            # the reply cannot even draw
+                results[move], new = 1, True
+            else:       # not a win: draw or loss is asked after the other moves' wins
+                no_win.add((results.key, results.code(move)))
+                new = True
+                self.todo.append((move, after, tries, 1))
 
         while True:
             if STOP_AT_WIN and 1 in stored(self.back).values():       # a win: stop checking
@@ -965,10 +983,10 @@ class Solver:
 
         if not self.job and self.todo:
             self.current = self.todo.pop(0)
-            tries = self.current[2]
+            tries, goal = self.current[2:]
             seconds: float = TRIES[tries] if tries < len(TRIES) else TRIES[-1] * 2 ** (tries - len(TRIES) + 1)
             # 81: no limit on how early the position is
-            self.job = self.pool.apply_async(solve, (self.current[1], 81, seconds, self.throttle))
+            self.job = self.pool.apply_async(reaches, (self.current[1], goal, seconds, self.throttle))
         number: int | None = len(self.back.history) if self.job else None
         if number != solving_move:
             solving_move, new = number, True
@@ -990,13 +1008,14 @@ class Solver:
             settled: bool
             value: int | None
             settled, value = quick_result(after, move)
+            goal: int = 1 if (results.key, results.code(move)) in no_win else 0
             if settled:
                 results[move], new = value, True
             elif move not in results and playable_empties(after) <= MAX_EMPTIES:
-                self.todo.append((move, after, 0))
+                self.todo.append((move, after, 0, goal))
             else:       # very early or already slow: show Unknown, start with long tries
                 results[move], new = None, True
-                self.todo.append((move, after, len(TRIES)))
+                self.todo.append((move, after, len(TRIES), goal))
         return new
 
     def stop(self) -> None:
