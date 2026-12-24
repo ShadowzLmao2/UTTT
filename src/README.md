@@ -229,9 +229,9 @@ With `--fill`, an outlier is a record with a lower score than one with fewer ope
 ### Shorten codes
 
 ```sh
-python shorten.py CODE               # find a shorter code for a position
+python shorten.py CODE               # find a shorter code, no time limit (Q: best so far)
 python shorten.py                    # shorten all record codes
-python shorten.py CODE --time 120    # search longer (default 60 s per code)
+python shorten.py CODE --time 120    # stop after 120 s (records: 60 s per code by default)
 ```
 
 ## Slowest positions

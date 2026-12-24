@@ -14,19 +14,28 @@
 # one move in every possible way and solves each result.
 # Any that beats the record for its own number of open squares is saved.
 #     python retest.py --fill      improve outliers, see below (ranges work too)
-#     python retest.py --fill --time 300    spend up to 300 s on each (default 60)
+#     python retest.py --fill --time 300    move on after 300 s on each (default: no limit)
+#     python retest.py --fill --cores 6     use 6 CPU cores
 #     python retest.py --fill --tries 50    try up to 50 positions made by removing marks
 #
 # --fill finds outliers: a record with a lower score than one with fewer open
 # squares, or a number with no record. For each, it takes a harder record from
 # above (fewer open squares, the nearest first) and removes X's and O's until the
 # number of open squares matches. One is removed if the record is one number up.
-# If none of those is hard enough, it changes the last moves of hard records.
+# If none of those is hard enough, it tries every position 1 move away from the
+# record, then every one 2 moves away (that second part can take days).
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 
 import argparse
+import json
+import os
 import itertools
+import math
+import multiprocessing
+import signal
+from collections import deque
+from multiprocessing.pool import Pool
 import random
 import time
 from collections.abc import Callable, Iterator
@@ -34,12 +43,15 @@ from collections.abc import Callable, Iterator
 import solve_game as sg
 from analyze import from_moves
 from game import FULL, WINS, Game
-from hardest_pos import (candidate, keyboard, load_records, measure, moves_of, parse_order, repeat_key,
+from hardest_pos import (factor, reset_work, work, keyboard, load_records, measure, moves_of, parse_order, repeat_key,
                          save_record, share_done, timing, write_records)
 
 
 class Quit(Exception):
     pass
+
+ALL_CORES: int = min(os.cpu_count() or 1, 61)     # Windows allows no more than 61 workers
+FILL_PROGRESS: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "retest_fill_progress.json")
 
 
 def show_bar(text: str) -> None:
@@ -373,100 +385,352 @@ def removals(source: Game, number: int) -> Iterator[Game]:
                 yield made
 
 
-def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float = 60) -> None:
+def fill_line(number: int, own: int, above: int, best: tuple[float, str] | None, solved: int) -> str:
+    # The one line --fill prints for an outlier: its new record, if it got one.
+    short: str = "" if own >= above else f"  (still below {above:,})"
+    if best is None:
+        return f"{number:>4}  no new record after {solved:,} tries{short}"
+    return f"{number:>4} open  {timing(best[0]):>7} s  score {own:>13,}  {best[1]}{short}"
+
+
+def load_fill() -> dict[str, dict]:
+    # Where an unfinished --fill got to, by number of open squares.
+    try:
+        with open(FILL_PROGRESS) as file:
+            return json.load(file)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_fill(progress: dict[str, dict]) -> None:
+    if not progress:
+        if os.path.exists(FILL_PROGRESS):
+            os.remove(FILL_PROGRESS)
+        return
+    with open(FILL_PROGRESS + ".tmp", "w") as file:
+        json.dump(progress, file)
+    os.replace(FILL_PROGRESS + ".tmp", FILL_PROGRESS)
+
+
+def changed_position(parent: Game, off: tuple, on: tuple, number: int) -> Game | None:
+    # `parent` with the marks `off` (player, board, cell) moved to the squares
+    # `on`, or None if that isn't a running game with `number` open squares.
+    game: Game = Game()
+    game.marks = [list(parent.marks[0]), list(parent.marks[1])]
+    for (p, b, c), (to_board, to_cell) in zip(off, on):
+        game.marks[p][b] &= ~(1 << c)
+        game.marks[p][to_board] |= 1 << to_cell
+    for board in range(9):
+        lines: list[bool] = [WINS[game.marks[p][board]] for p in (0, 1)]
+        if all(lines):
+            return None
+        for p in (0, 1):
+            if lines[p]:
+                game.won[p] |= 1 << board
+        if any(lines) or game.marks[0][board] | game.marks[1][board] == FULL:
+            game.closed |= 1 << board
+    if WINS[game.won[0]] or WINS[game.won[1]] or sg.playable_empties(game) != number:
+        return None
+    game.player = parent.player
+    return game
+
+
+def neighbours(parent: Game, number: int, start: int) -> Iterator[tuple[int, int, int, Game | None]]:
+    # Every position that differs from `parent` by 1 move, then by 2, always in
+    # the same order, from the `start`th on: (place in the order, how many there
+    # are, moves changed, position or None if that one is impossible).
+    marks: list = [(p, b, c) for p in (0, 1) for b in range(9) for c in range(9) if parent.marks[p][b] >> c & 1]
+    empty: list = [(b, c) for b in range(9) for c in range(9)
+                   if not (parent.marks[0][b] | parent.marks[1][b]) >> c & 1]
+    targets: list = sorted((None, *range(9)), key=lambda t: t != parent.target)     # usual one first
+    total: int = 10 * (len(marks) * len(empty) + math.comb(len(marks), 2) * math.perm(len(empty), 2))
+    index: int = 0
+    for changes in (1, 2):
+        for off in itertools.combinations(marks, changes):
+            # two X's (or O's) swapping destinations would give the same position
+            same: bool = changes == 2 and off[0][0] == off[1][0]
+            for on in itertools.permutations(empty, changes):
+                if index + 10 <= start:
+                    index += 10
+                    continue
+                game: Game | None = None if same and on[0] > on[1] else changed_position(parent, off, on, number)
+                for target in targets:
+                    if index >= start:
+                        made: Game | None = None
+                        if game and (target is None or not game.closed >> target & 1):
+                            made = Game()
+                            made.marks, made.won = game.marks, game.won
+                            made.closed, made.player, made.target = game.closed, game.player, target
+                        yield index, total, changes, made
+                    index += 1
+
+
+def fill_bar(number: int, at: int, count: int, done: float, stage: str, solved: int, seconds: float = 0) -> str:
+    # Which outlier, and how far through the current stage. Kept under 80
+    # characters, as a line that wraps can't be redrawn.
+    filled: int = int(done * 20)
+    long: str = f"  {seconds:.0f} s" if seconds >= 1 else ""
+    return (f"{number} open ({at}/{count}) [{'#' * filled}{'-' * (20 - filled)}] {done:4.0%} "
+            f"{stage}  {solved:,} tried{long}")
+
+
+def solver_key(game: Game) -> int:
+    # The same for positions the solver can't tell apart: on a closed board only
+    # the winner matters. Much quicker to work out than repeat_key().
+    boards: tuple[int, ...] = tuple(
+        1 << 18 | (game.won[0] >> b & 1) | (game.won[1] >> b & 1) << 1 if game.closed >> b & 1
+        else game.marks[0][b] | game.marks[1][b] << 9 for b in range(9))
+    return hash((boards, game.player, game.target))
+
+
+worker_rate: float = 0.0    # set in each worker process
+
+
+def start_worker(rate: float) -> None:
+    global worker_rate
+    worker_rate = rate
+    signal.signal(signal.SIGINT, signal.SIG_IGN)    # only the main program handles Ctrl+C
+
+
+def likely_score(position: Game) -> float:
+    # The score measure() would give, without needing a game that reaches it.
+    sg.table.clear()
+    reset_work()
+    sg.solve_now(position)
+    return work() * worker_rate * 1e6
+
+
+def score_batch(positions: list[Game]) -> tuple[list[float], float]:
+    # For a worker: the scores, and how long they took.
+    start: float = time.perf_counter()
+    return [likely_score(position) for position in positions], time.perf_counter() - start
+
+
+def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float = 0,
+                  cores: int = ALL_CORES) -> None:
+    # Stays on each outlier until it isn't one, or every position 1 or 2 moves
+    # from its record has been tried. A limit above 0 moves on after that long.
     plain_check_in: Callable[[], None] = sg.check_in
     print("Press Q to stop.", flush=True)
     saved: int = 0
+    pool: Pool | None = None
+    progress: dict[str, dict] = load_fill()
+    unfinished: tuple | None = None     # what to print if stopped partway through one
     try:
         with keyboard() as pressed:
-            current: list = [0, 0, 0, 0.0]
-            check_in: Callable[[], None] = stop_on_q(pressed, current)
+            # what the bar says: number, which outlier, outliers, done, stage, tried
+            status: list = [0, 0, 0, 0.0, "", 0]
+            began_solve: float = 0.0
+            checked: float = 0.0
+
+            def draw() -> None:
+                show_bar(fill_bar(*status, seconds=time.monotonic() - began_solve if began_solve else 0))
+
+            def check_in() -> None:     # the solver calls this now and then
+                nonlocal checked
+                plain_check_in()
+                if time.monotonic() - checked >= 0.2:
+                    checked = time.monotonic()
+                    if pressed():
+                        raise Quit
+                    if checked - began_solve >= 1:
+                        draw()
+
+            def watched(run: Callable):
+                # Run a solve that Q can stop and that keeps the bar moving.
+                nonlocal began_solve
+                began_solve = time.monotonic()
+                sg.check_in = check_in
+                try:
+                    return run()
+                finally:
+                    sg.check_in = plain_check_in
+                    began_solve = 0.0
+
+            global worker_rate
+            worker_rate = factor()      # looked up once, as each look reads files
+            pool = multiprocessing.Pool(cores, start_worker, (worker_rate,))
+            print(f"Using {cores} CPU core{'s' if cores != 1 else ''}.", flush=True)
+
             start: dict[int, list[str]] = load_records()
             if not start:
                 print("There are no records yet.")
                 return
-            for number in range(min(start) + 1, max(start) + 1):
-                if only and number not in only:
-                    continue
+            numbers: list[int] = [n for n in range(min(start) + 1, max(start) + 1) if not only or n in only]
+            outliers: int = sum(is_outlier(start, n)[0] for n in numbers)
+            at: int = 0
+            for number in numbers:
                 records: dict[int, list[str]] = load_records()     # earlier fixes count
                 outlier, above = is_outlier(records, number)
                 if not outlier:
                     continue
+                at += 1
                 held: list[str] | None = records.get(number)
                 own: int = int(held[3]) if held and len(held) > 3 else 0
-                print(f"{number} open is an outlier: score {own:,}, but fewer open squares reach {above:,}", flush=True)
+                state: dict = progress.setdefault(str(number), {})
+                for name, value in (("spent", 0.0), ("solved", 0), ("codes", []), ("best", None),
+                                    ("parent", held[2] if held else ""), ("index", 0), ("done", False)):
+                    state.setdefault(name, value)
+                if state["done"] or 0 < limit <= state["spent"]:
+                    show_bar("")
+                    print(f"{number:>4}  already searched this round", flush=True)
+                    continue
+                best: tuple[float, str] | None = None
+                if state["best"] and held and state["best"][1] == held[2]:
+                    best = (state["best"][0], state["best"][1])
+                solved: int = state["solved"]
+                began: float = time.monotonic() - state["spent"]
+                stored: float = 0.0
+                shown: float = 0.0
+                unfinished = (number, own, above, best, solved)
+                status[:] = [number, at, max(at, outliers), 0.0, "removing", solved]
+                draw()
+
+                def keep(force: bool = False) -> None:
+                    nonlocal stored, unfinished
+                    state.update(spent=time.monotonic() - began, solved=solved, best=best)
+                    unfinished = (number, own, above, best, solved)
+                    if force or time.monotonic() - stored >= 2:
+                        stored = time.monotonic()
+                        save_fill(progress)
+
+                def out_of_time() -> bool:
+                    return 0 < limit <= time.monotonic() - began
+
+                def attempt(position: Game, likely: float | None = None) -> None:     # keep it if it is harder
+                    nonlocal own, best, solved
+                    solved += 1
+                    status[5] = solved
+                    # Solve first: finding a game that reaches a position is far slower
+                    # than solving it, so only do that for the ones that look harder.
+                    if likely is None:
+                        likely = float(watched(lambda: likely_score(position)) or 0.0)
+                    if likely <= own:
+                        return
+                    draw()                  # finding a game for it can take a moment
+                    code: str = legal_order(position)
+                    if not code:
+                        return              # no real game reaches it
+                    _, seconds, score = watched(lambda: measure(moves_of(code)))
+                    if score > own:
+                        own, best = score, (seconds, code)
+                        save_record(number, seconds, code, score)
+                        keep(True)
+
+                # first, positions made by removing marks from records with fewer open squares
                 sources: list[int] = sorted((n for n, row in records.items()
                                              if n < number and len(row) > 3 and int(row[3]) > own), reverse=True)[:3]
-                solved: int = 0
                 for source in sources:
                     for position in removals(from_moves(records[source][2]), number):
                         if pressed():
                             raise Quit
-                        code: str = legal_order(position)
-                        if not code:
-                            continue        # no real game reaches it
-                        solved += 1
-                        current[:] = [solved, tries, number, time.monotonic()]
-                        sg.check_in = check_in
-                        try:
-                            _, seconds, score = measure(moves_of(code))
-                        finally:
-                            sg.check_in = plain_check_in
-                            show_bar("")
-                        if score > own:
-                            own = score
-                            saved += 1
-                            save_record(number, seconds, code, score)
-                            print(f"  from {source} open: {timing(seconds)} s  score {score:,}  NEW RECORD", flush=True)
-                        if own >= above or solved >= tries:
+                        if own >= above or len(state["codes"]) >= tries or out_of_time():
                             break
-                    if own >= above or solved >= tries:
-                        break
-                # Removing marks gives only a few positions. If none was enough, change
-                # the last moves of hard records, as hardest_pos.py does.
-                if own < above:
-                    records = load_records()
-                    parents: list = [moves_of(records[n][2]) for n in [*sources, number] if n in records]
-                    rng: random.Random = random.Random()
-                    seen: set[tuple[int, ...]] = set()
-                    began: float = time.monotonic()
-                    shown: float = 0.0
-                    misses: int = 0
-                    while own < above and time.monotonic() - began < limit and misses < 200_000:
+                        key_text: str = str((repeat_key(position), position.target))
+                        if key_text in state["codes"]:
+                            continue
+                        status[3] = min(1.0, len(state["codes"]) / max(1, tries))
+                        draw()
+                        attempt(position)
+                        state["codes"].append(key_text)
+                        keep(True)
+                if not state["parent"] and best:
+                    state["parent"] = best[1]
+
+                # then everything 1 or 2 moves away, starting again from any better record.
+                # The workers solve them; results are taken in order, so that the
+                # saved place never skips one that is still being solved.
+                seen: set[int] = set()
+                while own < above and state["parent"] and not out_of_time():
+                    if best and best[1] != state["parent"]:
+                        state.update(parent=best[1], index=0)
+                    parent_code: str = state["parent"]
+                    parent: Game = from_moves(parent_code)
+                    marked: int = sum(bin(m).count("1") for marks in parent.marks for m in marks)
+                    used: int = sum(bin(parent.marks[0][b] | parent.marks[1][b]).count("1") for b in range(9))
+                    one_move: int = max(1, 10 * marked * (81 - used))
+                    source_of: Iterator = neighbours(parent, number, state["index"])
+                    queue: deque = deque()      # (batch of (place in the order, position), its result)
+                    batch: list[tuple[int, Game]] = []
+                    size: int = 1               # positions per batch, grown while they are quick
+                    total: int = 1
+                    exhausted: bool = False
+                    skipped: int = state["index"]       # everything before this needs no solving
+                    while not out_of_time():
+                        # keep every worker busy
+                        looked: int = 0
+                        while not exhausted and len(queue) < cores * 2 and looked < 4000:
+                            item = next(source_of, None)
+                            if item is None:
+                                exhausted = True
+                            else:
+                                index, total, _, position = item
+                                looked += 1
+                                skipped = index + 1
+                                if position:
+                                    key: int = solver_key(position)
+                                    if key not in seen:
+                                        if len(seen) >= 2_000_000:
+                                            seen.clear()
+                                        seen.add(key)
+                                        batch.append((index, position))
+                            if batch and (len(batch) >= size or exhausted):
+                                queue.append((batch, pool.apply_async(score_batch, ([p for _, p in batch],))))
+                                batch = []
                         if pressed():
                             raise Quit
-                        made = candidate(rng, number, parents)
-                        key: tuple[int, ...] | None = repeat_key(made[1]) if made else None
-                        if not made or key in seen:
-                            misses += 1
-                            continue
-                        misses = 0
-                        seen.add(key)
-                        solved += 1
-                        current[:] = [solved, solved, number, time.monotonic()]
-                        sg.check_in = check_in
-                        try:
-                            moves, seconds, score = measure(made[0])
-                        finally:
-                            sg.check_in = plain_check_in
-                        if score > own:
-                            own = score
-                            saved += 1
-                            code = sg.encode(Game(), moves)
-                            save_record(number, seconds, code, score)
-                            parents.append(moves)
-                            show_bar("")
-                            print(f"  by changing moves: {timing(seconds)} s  score {score:,}  NEW RECORD", flush=True)
-                        if time.monotonic() - shown >= 0.5:
+                        if not queue:
+                            state["index"] = batch[0][0] if batch else skipped
+                            if exhausted:
+                                state["done"] = True        # nothing left to try
+                                break
+                        else:
+                            queue[0][1].wait(0.2)
+                        if time.monotonic() - shown >= 0.3:
                             shown = time.monotonic()
-                            show_bar(f"{number} open: {solved:,} solved, {shown - began:.0f} of {limit:g} s")
-                    show_bar("")
-                print(f"  {'fixed' if own >= above else 'still an outlier'} after solving {solved:,}", flush=True)
+                            # how far through this stage: all 1-move changes, then all 2-move ones
+                            place: int = state["index"]
+                            second: bool = place >= one_move
+                            status[3] = min(1.0, (place - one_move) / max(1, total - one_move) if second
+                                            else place / one_move)
+                            status[4] = "2 moves" if second else "1 move"
+                            draw()
+                            keep()
+                        if queue and queue[0][1].ready():
+                            done, result = queue.popleft()
+                            scores, seconds = result.get()
+                            # aim for batches of about a quarter of a second
+                            size = max(1, min(128, round(len(done) * 0.25 / max(seconds, 0.001))))
+                            for (index, position), likely in zip(done, scores):
+                                attempt(position, likely)
+                                state["index"] = index + 1      # only once it is fully dealt with
+                                if best and best[1] != parent_code:
+                                    break       # start again from the better one
+                            if best and best[1] != parent_code:
+                                break
+                    if not (best and best[1] != parent_code):
+                        break
+                show_bar("")
+                state["done"] = True
+                keep(True)
+                print(fill_line(number, own, above, best, solved), flush=True)
+                saved += best is not None
+                unfinished = None
+            for name in [k for k in progress if not only or int(k) in only]:    # round finished
+                progress.pop(name)
+            save_fill(progress)
     except (Quit, KeyboardInterrupt):
         show_bar("")
-        print("\nStopped early.")
+        save_fill(progress)
+        if unfinished:
+            print(fill_line(*unfinished))
+            saved += unfinished[3] is not None
+        print("Stopped early. Run --fill again to carry on.")
     finally:
         sg.check_in = plain_check_in
+        if pool:
+            pool.terminate()
+            pool.join()
     print(f"{saved} new record{'' if saved == 1 else 's'}.")
 
 
@@ -476,14 +740,15 @@ def main() -> None:
     parser.add_argument("--back", action="store_true", help="look for harder records instead")
     parser.add_argument("--fill", action="store_true", help="improve outliers by removing X's and O's")
     parser.add_argument("--tries", type=int, default=20, help="positions to solve for each outlier (with --fill)")
-    parser.add_argument("--time", type=float, default=60, help="seconds to spend on each outlier (with --fill)")
+    parser.add_argument("--cores", type=int, default=ALL_CORES, help="CPU cores to use (with --fill, default all)")
+    parser.add_argument("--time", type=float, default=0, help="move on from an outlier after this many seconds (with --fill, default never)")
     args = parser.parse_args()
     try:
         chosen: list[int] | None = parse_order(",".join(args.numbers)) if args.numbers else None
     except ValueError:
         parser.error("give numbers or ranges from 1 to 81, e.g. 9-20 30")
     if args.fill:
-        fill_outliers(chosen, args.tries, args.time)
+        fill_outliers(chosen, args.tries, args.time, max(1, args.cores))
     elif args.back:
         search_back(chosen)
     else:

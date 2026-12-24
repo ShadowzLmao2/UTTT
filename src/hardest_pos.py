@@ -48,6 +48,7 @@ import time
 from contextlib import contextmanager
 from collections.abc import Callable, Iterator, MutableSequence
 from multiprocessing.pool import AsyncResult
+from typing import Any
 
 import solve_game as sg
 from analyze import from_moves
@@ -208,9 +209,15 @@ def moves_of(code: str) -> list[Move]:
 
 
 # Progress of the position each worker is solving, shared with the main program.
-# Three numbers per worker: when it started (0 = idle), share done and
-# which question it is on (1 = can it win, 2 = can it draw).
+# FIELDS numbers per worker: when it started (0 = idle), share done, which
+# question it is on (1 = can it win, 2 = can it draw) and its score so far.
+# `codes` has CODE bytes per worker: the position it is solving.
+FIELDS: int = 4
+CODE: int = 128
+EARLY_SECONDS: float = 2.0   # a position this slow can become the record before it is solved
 progress: MutableSequence[float] = []      # empty outside a worker
+codes: Any = []    # a shared array of characters
+score_rate: float = 0.0     # factor() of the position being solved
 slot: int = 0               # this worker's first number in `progress`
 winding: ctypes.c_byte = ctypes.c_byte(0)     # 1 = don't start the positions still queued
 reported: float = 0.0       # when this worker last reported
@@ -249,25 +256,35 @@ def report_check_in() -> None:
     if now - reported >= 0.2:
         reported = now
         progress[slot + 1], progress[slot + 2] = share_done()
+        if sg.fast_peek:    # the work of finished searches plus the one running now
+            expanded, probes = sg.fast_peek()
+            running: float = (EXPANDED_NS * expanded + PROBE_NS * probes) * 1e-9
+            done: float = (EXPANDED_NS * sg.expanded + PROBE_NS * sg.probes) * 1e-9
+            progress[slot + 3] = (done + running) * score_rate * 1e6
 
 
-def start_worker(shared, counter, flag) -> None:
-    global progress, slot, winding
+def start_worker(shared, shared_codes, counter, flag) -> None:
+    global progress, slot, winding, codes
     winding = flag
+    codes = shared_codes
     signal.signal(signal.SIGINT, signal.SIG_IGN)    # only the main program handles it
     progress = shared
     with counter.get_lock():
-        slot = counter.value % (len(shared) // 3) * 3
+        slot = counter.value % (len(shared) // FIELDS) * FIELDS
         counter.value += 1
     sg.check_in = report_check_in
 
 
-def core_bars(shared, empties: int) -> list[str]:
-    # One line per core. A bar appears once its position has taken over 1 s.
+def code_of(shared_codes, core: int) -> str:
+    return shared_codes[core * CODE:(core + 1) * CODE].rstrip(b"\0").decode()
+
+
+def core_bars(shared, shared_codes, empties: int) -> list[str]:
+    # One line per core. A bar and the position appear once it has taken over 1 s.
     lines: list[str] = []
-    for i in range(0, len(shared), 3):
-        began, done, question = shared[i:i + 3]
-        name: str = f"{empties:>2} open, core {i // 3 + 1:<2}"
+    for i in range(0, len(shared), FIELDS):
+        began, done, question, score = shared[i:i + FIELDS]
+        name: str = f"{empties:>2} open, core {i // FIELDS + 1:<2}"
         seconds: float = time.monotonic() - began
         if not began:
             lines.append(f"{name} waiting")
@@ -276,7 +293,9 @@ def core_bars(shared, empties: int) -> list[str]:
         else:
             filled: int = int(done * 20)
             goal: str = "win?" if question == 1 else "draw?"
-            lines.append(f"{name} [{'#' * filled}{'-' * (20 - filled)}] {done:4.0%} {goal:<5} {seconds:.0f} s")
+            so_far: str = f"  score {score:,.0f}+" if score else ""
+            lines.append(f"{name} [{'#' * filled}{'-' * (20 - filled)}] {done:4.0%} {goal:<5} {seconds:.0f} s{so_far}")
+            lines.append(f"    {code_of(shared_codes, i // FIELDS)}")
     return lines
 
 
@@ -315,6 +334,7 @@ def code_version() -> str:
     names: list[str] = ["solve_game.py"]
     if sg.shared:
         names += ["uttt.c", "fast_solve.py"]    # not the built file, which differs between computers
+        names.append("weights.bin")             # learned weights change the counts too
     for name in names:
         path: str = os.path.join(here, name)
         if os.path.exists(path):
@@ -383,12 +403,16 @@ def factor() -> float:
 
 
 def measure(moves: list[Move]) -> tuple[list[Move], float, int]:
+    global score_rate
     rate: float = factor()      # before solving, as measuring uses the solver
+    score_rate = rate
     # Runs in a worker. Solve one position and report its time and score.
     sg.table.clear()
     reset_work()
     if progress:
-        progress[slot + 1] = progress[slot + 2] = 0
+        progress[slot + 1] = progress[slot + 2] = progress[slot + 3] = 0
+        core: int = slot // FIELDS
+        codes[core * CODE:(core + 1) * CODE] = sg.encode(Game(), moves).encode()[:CODE].ljust(CODE, b"\0")
         progress[slot] = time.monotonic()
     start: float = time.perf_counter()
     sg.solve(replay(moves), 81)     # no time limit
@@ -661,10 +685,13 @@ class Search:
             self.seen.add(repeat_key(replay(start)))
             if not brief:
                 print(f"Record to beat: {describe(self.best[0][0], self.best[0][2])}  {saved[2]}")
-        self.shared = multiprocessing.Array("d", cores * 3, lock=False)
+        self.shared = multiprocessing.Array("d", cores * FIELDS, lock=False)
+        self.codes = multiprocessing.Array("c", cores * CODE, lock=False)
+        self.checked: float = 0.0          # when the running positions were last compared
+        self.leading: dict[str, float] = {}     # code -> when it was last saved while still running
         self.winding = multiprocessing.Value("b", 0, lock=False)
         self.pool = multiprocessing.Pool(cores, start_worker,
-                                         (self.shared, multiprocessing.Value("i", 0), self.winding))
+                                         (self.shared, self.codes, multiprocessing.Value("i", 0), self.winding))
         self.began: float = time.monotonic()
         self.end: float = float("inf") if time_limit is None else self.began + time_limit - earlier[1]
         self.time_limit: float | None = time_limit
@@ -701,6 +728,29 @@ class Search:
                 if save_record(self.empties, seconds, code, score):
                     shortener.add(self.empties, code)
 
+    def overtake(self) -> None:
+        # A position that has already done more work than the record is harder
+        # than it, whatever is left. Save it now, and raise its score as it goes.
+        now: float = time.monotonic()
+        if now - self.checked < 1.0:
+            return
+        self.checked = now
+        record: list[str] | None = load_records().get(self.empties)
+        held: int = int(record[3]) if record and len(record) > 3 else 0
+        for i in range(0, len(self.shared), FIELDS):
+            began, score = self.shared[i], int(self.shared[i + 3])
+            if not began or now - began < EARLY_SECONDS or score <= held:
+                continue
+            code: str = code_of(self.codes, i // FIELDS)
+            # the same position is rewritten only every few seconds
+            if record and record[2] == code and now - self.leading.get(code, 0.0) < 5.0:
+                continue
+            if save_record(self.empties, now - began, code, score):
+                if code not in self.leading:
+                    announce(f"{self.empties} open: new record while still solving, score {score:,}+  {code}")
+                self.leading[code] = now
+                record, held = load_records()[self.empties], score
+
     def fill(self) -> None:
         # Queue more positions for the cores.
         parents: list[list[Move]] = [entry[1] for entry in self.best]
@@ -723,6 +773,7 @@ class Search:
     def step(self) -> bool:
         # True once this number is finished and nothing is still being solved.
         self.collect()
+        self.overtake()
         if (time.monotonic() >= self.end or (self.tries is not None and self.tried >= self.tries)
                 or (self.misses >= GIVE_UP and not self.jobs)):
             self.wind_down()
@@ -743,7 +794,7 @@ class Search:
             status = f"time [{'#' * filled}{'-' * (20 - filled)}] {used:4.0%}  {status}"
         if self.winding.value:
             status += " Finishing up..."
-        return core_bars(self.shared, self.empties) + [f"{self.empties:>2} open: {status}"]
+        return core_bars(self.shared, self.codes, self.empties) + [f"{self.empties:>2} open: {status}"]
 
     def close(self) -> None:
         # Ends at once, dropping anything still being solved.

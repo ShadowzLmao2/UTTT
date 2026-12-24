@@ -3,7 +3,7 @@
 # Rules live in game.py, solving in solve_game.py. This file only draws and handles input.
 #
 # Flow: main() waits for an event -> changes `game` or a setting -> draw().
-# Solving: Solver runs reaches() in a second process, one move at a time, and puts
+# Solving: Solver runs reaches() in other processes, one move per core, and puts
 # each answer in `solved`, which draw() and the side panels read.
 #
 # Numbering: boards and cells are 0-8, row by row (as in game.py). Players: 0 = X, 1 = O.
@@ -23,7 +23,7 @@ import multiprocessing
 import os
 import pickle
 import random
-from collections.abc import MutableMapping
+from collections.abc import MutableMapping, MutableSequence
 from functools import lru_cache
 
 # each solver process imports this file again, so stop pygame greeting every time
@@ -33,6 +33,7 @@ import cloud
 from analyze import from_moves
 from config import auto_draw as AUTO_DRAW, stop_at_win as STOP_AT_WIN, save_evaluations as SAVE_EVALUATIONS, github_evaluations as REPOSITORY
 from game import Game, WINS
+import solve_game
 from solve_game import MAX_EMPTIES, encode, playable_empties, position_key, reaches
 
 from multiprocessing.pool import AsyncResult, Pool
@@ -621,18 +622,23 @@ def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool,
     screen.blit(get_font(px(30)).render("Controls", True, INK), (x, top))
     button_spots.clear()
     for i, (key, action) in enumerate(KEYS, 1):
-        row: int = top + px(7 + i * 22)
+        font: pygame.font.Font = get_font(px(22))
+        label: pygame.Surface = font.render(key, True, INK)
+        text_y: int = top + px(8 + i * 22)
+        # boxes are centred on the text itself, whatever the font's height
+        box_y: int = text_y + label.get_height() // 2 - px(10)
         spots: list[tuple[pygame.Rect, int]] = []
-        if key in BUTTONS:          # the whole row is the button
-            spots.append((pygame.Rect(x - px(5), row, px(SIDE - 20), px(20)), BUTTONS[key]))
-        elif key == "+ / -":        # one small button for each
-            spots.append((pygame.Rect(x + px(16), row, px(20), px(20)), pygame.K_MINUS))
-            spots.append((pygame.Rect(x - px(5), row, px(18), px(20)), pygame.K_EQUALS))
+        if key in BUTTONS:          # the key and its name, not the on/off beside them
+            spots.append((pygame.Rect(x - px(6), box_y, px(168), px(20)), BUTTONS[key]))
+        elif key == "+ / -":        # one small button around each sign
+            for sign, before, code in (("+", "", pygame.K_EQUALS), ("-", "+ / ", pygame.K_MINUS)):
+                middle: int = x + font.size(before)[0] + font.size(sign)[0] // 2
+                spots.append((pygame.Rect(middle - px(10), box_y, px(20), px(20)), code))
         for spot, code in spots:
             pygame.draw.rect(screen, FAINT, spot, px(1), border_radius=px(5))
             button_spots.append((spot, code))
-        screen.blit(get_font(px(22)).render(key, True, INK), (x, top + px(8 + i * 22)))
-        screen.blit(get_font(px(22)).render(action, True, INK), (x + px(70), top + px(8 + i * 22)))
+        screen.blit(label, (x, text_y))
+        screen.blit(font.render(action, True, INK), (x + px(70), text_y))
         states: dict[str, bool] = {"H": hints, "T": top_left, "A": game.auto_draw, "D": dark, "C": blind,
                                    "F11": bool(screen.get_flags() & pygame.FULLSCREEN)}
         if key in states:           # on/off in a column of their own
@@ -804,7 +810,6 @@ class Stored(MutableMapping):
 def stored(game: Game) -> Stored:
     return Stored(game)
 TRIES: tuple[float, float] = (0.25, 3.0)  # seconds for a move's first and second try
-FULL_SPEED_MOVES: int = 36  # the solver is throttled until this many moves are played
 
 
 SAVE_FILE: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evaluations_new.bin.gz")
@@ -921,85 +926,155 @@ class Opponent:
         self.pool.join()
 
 
+# Which solver processes should drop what they are doing, one flag each.
+cancel_flags: MutableSequence[int] = []
+cancel_slot: int = 0     # the flag of the job this process is doing
+
+
+def start_solver(flags, table_size: int) -> None:
+    # Runs once in each solver process.
+    global cancel_flags
+    cancel_flags = flags
+    solve_game.MAX_TABLE = table_size
+    plain_check_in = solve_game.check_in
+
+    def check_in() -> None:     # the search calls this now and then
+        if cancel_flags[cancel_slot]:
+            raise solve_game.OutOfTime
+        plain_check_in()
+
+    solve_game.check_in = check_in
+    # below normal priority, so the window stays smooth with every core busy
+    if sys.platform == "win32":
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x4000)
+    else:
+        os.nice(5)
+
+
+def solve_job(slot: int, game: Game, goal: int, seconds: float) -> bool | None:
+    global cancel_slot
+    cancel_slot = slot
+    return reaches(game, goal, seconds)
+
+
+# a move still to solve: the move, the position after it, the try number and the
+# question (see solve_game.reaches): 0 asks whether the reply can at least draw,
+# and if so 1 asks whether it can win
+Item = tuple[Move, Game, int, int]
+
+
+class Task:
+    # What is left to solve in one position of the game.
+    def __init__(self, game: Game) -> None:
+        self.game: Game = game
+        self.key: PositionKey = position_key(game)
+        self.todo: list[Item] = []
+        self.running: int = 0
+
+
 class Solver:
-    # Solves in a second process, so the window keeps responding.
-    # It starts with the newest position. Once every move there is known, it goes
-    # back one move and solves that position, and so on to the start of the game.
-    # Making or taking back a move sends it to the newest position again.
+    # Solves moves in other processes, one for every core, so the window keeps
+    # responding. The position on the board comes first. Cores it has no move for
+    # work on the position one move earlier, then the one before that, and so on.
     # There is no time limit. Moves take turns, and each turn after the first two is
     # twice as long as the last, so quick moves are not held up by slow ones.
     # A move shows Unknown once its second try fails, but is still retried.
-    # With stop_at_win set in config.py, everything stops once a winning move is found.
+    # With stop_at_win set in config.py, a position is left once a win is found.
 
-    def __init__(self) -> None:
-        self.pool: Pool = multiprocessing.Pool(1)
-        self.key: PositionKey | None = None     # the position being solved
+    def __init__(self, cores: int = os.cpu_count() or 1) -> None:
+        self.cores: int = cores
+        self.flags = multiprocessing.Array("b", cores, lock=False)
+        # many processes share the memory the tables use
+        self.pool: Pool = multiprocessing.Pool(cores, start_solver,
+                                               (self.flags, min(3_000_000, 24_000_000 // cores)))
         self.newest: PositionKey | None = None  # the position on the board
-        self.back: Game                         # a copy that steps back through the game
-        self.job: AsyncResult | None = None     # the move being solved
-        # its move, position, try number and question (see solve_game.reaches): 0 asks
-        # whether the reply can at least draw, and if so 1 asks whether it can win
-        self.current: tuple[Move, Game, int, int]
-        self.todo: list[tuple[Move, Game, int, int]] = []
-        self.throttle: bool = False
+        self.line: list[Task] = []              # that position, then earlier ones, as needed
+        self.tasks: dict[PositionKey, Task] = {}
+        # slot -> (job, its position or None if cancelled, its item)
+        self.jobs: dict[int, tuple[AsyncResult, Task | None, Item]] = {}
+        self.settled: bool = False              # a move was answered without searching
+
+    @property
+    def job(self) -> bool:
+        # True while anything is being solved.
+        return bool(self.jobs)
 
     def update(self, game: Game) -> bool:
         # Collect and start work. True if there is a new answer.
         global solving_move
-        newest: PositionKey = position_key(game)
         new: bool = False
-        if newest != self.newest:       # the board has changed
-            self.newest, self.back = newest, copy.deepcopy(game)
-            new = self.start(self.back, newest)
-
-        if self.job and self.job.ready():
-            results: Results = stored(self.back)
-            answer: bool | None = self.job.get()
-            move, after, tries, goal = self.current
-            self.job = None
-            if answer is None:          # out of time
-                if tries + 1 >= len(TRIES):
-                    results[move], new = None, True
-                self.todo.append((move, after, tries + 1, goal))    # back of the queue
-            elif goal == 1:             # the reply wins, or else the best it has is a draw
-                results[move], new = -1 if answer else 0, True
-            elif not answer:            # the reply cannot even draw
-                results[move], new = 1, True
-            else:       # not a win: draw or loss is asked after the other moves' wins
-                no_win.add((results.key, results.code(move)))
-                new = True
-                self.todo.append((move, after, tries, 1))
-
-        while True:
-            if STOP_AT_WIN and 1 in stored(self.back).values():       # a win: stop checking
-                self.todo = []
-                if self.job:
-                    self.stop()
-            if self.job or self.todo or not self.back.history:
-                break
-            self.back.undo()        # this position is done: solve the one before
-            self.start(self.back, position_key(self.back))
-            new = True
-
-        if not self.job and self.todo:
-            self.current = self.todo.pop(0)
-            tries, goal = self.current[2:]
-            seconds: float = TRIES[tries] if tries < len(TRIES) else TRIES[-1] * 2 ** (tries - len(TRIES) + 1)
-            # 81: no limit on how early the position is
-            self.job = self.pool.apply_async(reaches, (self.current[1], goal, seconds, self.throttle))
-        number: int | None = len(self.back.history) if self.job else None
+        if position_key(game) != self.newest:       # the board has changed
+            self.change(game)
+        for slot, (job, task, item) in list(self.jobs.items()):
+            if job.ready():
+                del self.jobs[slot]
+                answer: bool | None = job.get()
+                if task:
+                    task.running -= 1
+                    new = self.record(task, item, answer) or new
+        self.fill()
+        new, self.settled = new or self.settled, False
+        numbers: list[int] = [len(task.game.history) for _, task, _ in self.jobs.values() if task]
+        number: int | None = max(numbers, default=None)    # the newest being solved
         if number != solving_move:
             solving_move, new = number, True
         return new
 
-    def start(self, game: Game, key: PositionKey) -> bool:
-        # Set up the queue for a new position. True if a move was settled at once.
-        if self.job:                # stop the old search
-            self.stop()
-        self.key, self.todo = key, []
-        self.throttle = len(game.history) < FULL_SPEED_MOVES
+    def change(self, game: Game) -> None:
+        # Keep what still belongs to the game. Everything except the new position's
+        # own searches is stopped, so that its moves get the cores first.
+        self.newest = position_key(game)
+        here: Game = copy.deepcopy(game)
+        keys: set[PositionKey] = {self.newest}
+        while here.history:
+            here.undo()
+            keys.add(position_key(here))
+        for slot, (job, task, item) in list(self.jobs.items()):
+            if task and task.key != self.newest:
+                self.cancel(slot)
+                if task.key in keys:
+                    task.todo.insert(0, item)
+        self.tasks = {key: task for key, task in self.tasks.items() if key in keys}
+        self.line = [self.task(copy.deepcopy(game))]
+
+    def cancel(self, slot: int) -> None:
+        job, task, item = self.jobs[slot]
+        if task:
+            task.running -= 1
+            self.flags[slot] = 1
+            self.jobs[slot] = job, None, item       # the process is free once it notices
+
+    def record(self, task: Task, item: Item, answer: bool | None) -> bool:
+        # File one answer. True if a result changed.
+        results: Results = stored(task.game)
+        move, after, tries, goal = item
+        if answer is None:          # out of time: back of the queue
+            task.todo.append((move, after, tries + 1, goal))
+            if tries + 1 >= len(TRIES) and results.get(move) is None:
+                results[move] = None
+                return True
+            return False
+        if goal == 1:               # the reply wins, or else the best it has is a draw
+            results[move] = -1 if answer else 0
+        elif not answer:            # the reply cannot even draw
+            results[move] = 1
+        else:       # not a win: draw or loss is asked after the other moves' wins
+            no_win.add((results.key, results.code(move)))
+            task.todo.append((move, after, tries, 1))
+        return True
+
+    def task(self, game: Game) -> Task:
+        # The work for a position, set up the first time it is needed.
+        key: PositionKey = position_key(game)
+        if key in self.tasks:
+            return self.tasks[key]
+        task: Task = Task(game)
+        self.tasks[key] = task
         results: Results = stored(game)
-        new: bool = False
         for move in unique_moves(game):
             if results.get(move) is not None:
                 continue
@@ -1010,18 +1085,55 @@ class Solver:
             settled, value = quick_result(after, move)
             goal: int = 1 if (results.key, results.code(move)) in no_win else 0
             if settled:
-                results[move], new = value, True
+                results[move], self.settled = value, True
             elif move not in results and playable_empties(after) <= MAX_EMPTIES:
-                self.todo.append((move, after, 0, goal))
+                task.todo.append((move, after, 0, goal))
             else:       # very early or already slow: show Unknown, start with long tries
-                results[move], new = None, True
-                self.todo.append((move, after, len(TRIES), goal))
-        return new
+                results[move], self.settled = None, True
+                task.todo.append((move, after, len(TRIES), goal))
+        return task
 
-    def stop(self) -> None:
-        # Abandon the running search. The only way is to replace the process.
-        self.close()
-        self.pool, self.job = multiprocessing.Pool(1), None
+    def fill(self) -> None:
+        # Give every idle core a move, from the newest position that has one.
+        free: list[int] = [slot for slot in range(self.cores) if slot not in self.jobs]
+        depth: int = 0
+        while free:
+            if depth == len(self.line):         # go back one more move
+                earlier: Game = copy.deepcopy(self.line[-1].game)
+                if not earlier.history:
+                    break
+                earlier.undo()
+                self.line.append(self.task(earlier))
+            task: Task = self.line[depth]
+            item: Item | None = self.take(task, self.line[depth - 1] if depth else None)
+            if item is None:
+                depth += 1
+                continue
+            slot: int = free.pop()
+            tries: int = item[2]
+            seconds: float = TRIES[tries] if tries < len(TRIES) else TRIES[-1] * 2 ** (tries - len(TRIES) + 1)
+            self.flags[slot] = 0
+            task.running += 1
+            # 81: no limit on how early the position is
+            self.jobs[slot] = self.pool.apply_async(solve_job, (slot, item[1], item[3], seconds)), task, item
+
+    def take(self, task: Task, later: Task | None) -> Item | None:
+        # The next move to solve in a position, removed from its queue.
+        results: Results = stored(task.game)
+        if STOP_AT_WIN and 1 in results.values():       # a win: stop checking
+            task.todo = []
+            for slot, (_, other, _) in list(self.jobs.items()):
+                if other is task:
+                    self.cancel(slot)
+            return None
+        task.todo = [item for item in task.todo if results.get(item[0]) is None]
+        # The move that leads to the later position gets its answer from there,
+        # so it waits until that position is done.
+        skip: PositionKey | None = later.key if later and (later.todo or later.running) else None
+        for i, item in enumerate(task.todo):
+            if skip is None or position_key(item[1]) != skip:
+                return task.todo.pop(i)
+        return None
 
     def close(self) -> None:
         self.pool.terminate()

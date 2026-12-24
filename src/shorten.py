@@ -1,8 +1,9 @@
 # Finds a shorter digit code for the same position.
 #
-#     python shorten.py CODE
+#     python shorten.py CODE                no time limit; Q shows the best so far
 #     python shorten.py                     shorten every code in hardest_pos_records.txt
-#     python shorten.py CODE --time 120     search for longer (default 60 s per code)
+#     python shorten.py CODE --time 120     stop after 120 s
+# Shortening every record keeps a limit of 60 s per code (--time changes it).
 #
 # The marks on the board fix the number of moves. The only characters that can be
 # saved are the extra board digits, written when a player may move anywhere.
@@ -14,11 +15,12 @@ import multiprocessing
 import os
 import random
 import time
+from collections.abc import Callable
 
 import solve_game as sg
 from analyze import from_moves
 from game import Game, Move, WINS, FULL
-from hardest_pos import RECORDS, load_records, write_records
+from hardest_pos import RECORDS, keyboard, load_records, write_records
 
 
 MAX_FAILED: int = 2_000_000     # remembered dead ends before they are dropped
@@ -28,7 +30,8 @@ class Stop(Exception):
     pass
 
 
-def shorten(code: str, seconds: float = 60, position: Game | None = None) -> tuple[str, bool]:
+def shorten(code: str, seconds: float = 60, position: Game | None = None,
+            stop: Callable[[], bool] = lambda: False) -> tuple[str, bool]:
     # The shortest code found, and whether it is proven to be the shortest.
     #
     # Think of a move as an arrow from the board it is on to the board it sends
@@ -36,7 +39,7 @@ def shorten(code: str, seconds: float = 60, position: Game | None = None) -> tup
     # out of it (and the other way round). Every arrow with nothing to follow
     # costs a board digit, which shows early that a move order cannot work.
     # Or give a `position` instead of a code: the result is then a code that
-    # reaches it, or "" if none was found.
+    # reaches it, or "" if none was found. The search ends early once stop() is true.
     code = "".join(code.split())
     goal: Game = from_moves(code) if position is None else position
     # marks still to place for X and O, one bit per square (board * 9 + cell)
@@ -57,7 +60,7 @@ def shorten(code: str, seconds: float = 60, position: Game | None = None) -> tup
 
     if sg.fast_shorten:     # the same search in C, much quicker
         found, proven = sg.fast_shorten(goal.marks, -1 if goal.target is None else goal.target,
-                                        len(code) - total if position is None else total, seconds)
+                                        len(code) - total if position is None else total, seconds, stop)
         return (code if found is None else sg.encode(Game(), found)), proven
 
     failed: dict[tuple[int, int, int], int] = {}    # position -> budget that was not enough
@@ -69,7 +72,7 @@ def shorten(code: str, seconds: float = 60, position: Game | None = None) -> tup
     def search(player: int, target: int, budget: int) -> bool:
         # Place the remaining marks using at most `budget` board digits.
         # `target` is the board that must be played in, or -1 for any.
-        nonlocal closed, short, cap
+        nonlocal closed, short, cap, deadline
         if len(moves) == total:
             return target == (-1 if goal.target is None else goal.target)
         need: int = short
@@ -83,6 +86,9 @@ def shorten(code: str, seconds: float = 60, position: Game | None = None) -> tup
         if failed.get(key, -1) >= budget:
             return False
         cap -= 1
+        if not cap & 255 and stop():
+            deadline = 0.0              # counts as out of time from now on
+            raise Stop
         if cap < 0 or not cap & 255 and time.monotonic() > deadline:
             raise Stop
 
@@ -188,9 +194,21 @@ def shorten_records(seconds: float) -> None:
         return
     records: dict[int, list[str]] = load_records()
     rows: list[list[str]] = [records[n] for n in sorted(records, reverse=True)]     # most open first
-    with multiprocessing.Pool() as pool:        # one code per core at a time
+    print("Press Q to stop. Codes already shortened are kept.", flush=True)
+    # one code per core at a time; leaving the block stops the workers
+    with multiprocessing.Pool() as pool, keyboard() as pressed:
         results = pool.imap(try_shorten, [(row[2], seconds) for row in rows])
-        for row, (best, proven, problem) in zip(rows, results):
+        for row in rows:
+            answer: tuple[str, bool, str] | None = None
+            while answer is None and not pressed():
+                try:
+                    answer = results.next(timeout=0.1)
+                except multiprocessing.TimeoutError:
+                    pass
+            if answer is None:
+                print("Stopped.")
+                break
+            best, proven, problem = answer
             if problem:
                 print(f"{row[0]} open: left as it is, {problem}")
                 continue
@@ -204,20 +222,27 @@ def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description="Shorten a position's digit code.")
     parser.add_argument("code", nargs="?", help="digit code of the position (none: shorten all the records)")
     parser.add_argument("--records", action="store_true", help="shorten the codes in hardest_pos_records.txt")
-    parser.add_argument("--time", type=float, default=60, help="seconds to search each code (default 60)")
+    parser.add_argument("--time", type=float,
+                        help="seconds to search each code (default: no limit for a CODE, 60 for the records)")
     args: argparse.Namespace = parser.parse_args()
     if args.records and args.code is not None:
         parser.error("give either a CODE or --records, not both")
     if args.code is None:
-        shorten_records(args.time)
+        shorten_records(60.0 if args.time is None else args.time)
         return
+    if args.time is None:
+        print("Searching with no time limit. Press Q to stop and see the best so far.", flush=True)
     try:
-        best, proven = shorten(args.code, args.time)
+        with keyboard() as pressed:
+            best, proven = shorten(args.code, float("inf") if args.time is None else args.time, stop=pressed)
     except ValueError as error:
         parser.error(str(error))
+    except KeyboardInterrupt:      # only the Python search, which has nothing to show until it ends
+        print("Stopped before anything shorter was found.")
+        return
     saved: int = len("".join(args.code.split())) - len(best)
     print(best)
-    print(f"{len(best)} characters, {saved} saved." + (" This is the shortest possible." if proven else " Ran out of time, so a shorter one may exist."))
+    print(f"{len(best)} characters, {saved} saved." + (" This is the shortest possible." if proven else " The search was stopped, so a shorter one may exist."))
 
 
 if __name__ == "__main__":

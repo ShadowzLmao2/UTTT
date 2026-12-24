@@ -62,6 +62,48 @@ static inline void add_bits(Sq *s, int b, u64 bits) {
     else s->hi |= bits << 9 * (b - 7);
 }
 
+// ---- learned move-ordering weights (see train_weights.py) ----
+// Each weight is a correction added to the hand-made score, which is counted in
+// 1/64ths here. With all of them zero the order is the same as with no learning.
+#define SCALE 64
+#define PATTERNS 19683          // ways to fill a 3x3 board with two players: 3^9
+#define WEIGHTS (PATTERNS * 10 + 3)
+static int16_t weights[WEIGHTS];
+#define W_PLAY(p, c) weights[(p) * 9 + (c)]     // play cell c on a board that looks like p
+#define W_SEND(p) weights[PATTERNS * 9 + (p)]   // send the opponent to a board like p
+#define W_FREE weights[PATTERNS * 10]           // let the opponent play anywhere
+#define W_SAME weights[PATTERNS * 10 + 1]       // send the opponent to the same board
+#define W_KILLER weights[PATTERNS * 10 + 2]     // the move that last cut a search short
+static uint16_t TERNARY[512];                   // a 9-bit set as a base-3 number
+// the pattern of a board from one side: its own squares, and all taken squares
+static inline int pattern(int own, int used) { return TERNARY[own] + 2 * TERNARY[used ^ (own & used)]; }
+
+#ifdef UTTT_TRAIN
+// The moves of a position that were tried and failed before one worked.
+// The one that worked gets every part of its score raised, the others lowered.
+static const int TURN[8][9] = {
+    {0, 1, 2, 3, 4, 5, 6, 7, 8}, {2, 5, 8, 1, 4, 7, 0, 3, 6}, {8, 7, 6, 5, 4, 3, 2, 1, 0},
+    {6, 3, 0, 7, 4, 1, 8, 5, 2}, {2, 1, 0, 5, 4, 3, 8, 7, 6}, {6, 7, 8, 3, 4, 5, 0, 1, 2},
+    {0, 3, 6, 1, 4, 7, 2, 5, 8}, {8, 5, 2, 7, 4, 1, 6, 3, 0}};
+static uint16_t TURNED[8][PATTERNS];
+static int train_depth = 81;    // learn only where at most this many squares are filled
+typedef struct { int play, cell, send, is_free, same, killer; } Parts;
+
+static void nudge(int16_t *w, int by) {
+    int v = *w + by;
+    *w = (int16_t)(v > 30000 ? 30000 : v < -30000 ? -30000 : v);
+}
+static void learn(const Parts *p, int by) {
+    for (int t = 0; t < 8; t++) {   // rotations and mirror images teach the same thing
+        nudge(&W_PLAY(TURNED[t][p->play], TURN[t][p->cell]), by);
+        if (p->send >= 0) nudge(&W_SEND(TURNED[t][p->send]), by);
+    }
+    if (p->is_free) nudge(&W_FREE, by);
+    if (p->same) nudge(&W_SAME, by);
+    if (p->killer) nudge(&W_KILLER, by);
+}
+#endif
+
 static void init_tables(void) {
     static const int lines[8] = {0007, 0070, 0700, 0111, 0222, 0444, 0421, 0124};
     if (WINS[FULL]) return;
@@ -82,6 +124,20 @@ static void init_tables(void) {
                 if (!(used >> c & 1) && (COMPLETES[mine | 1 << c] & ~used))
                     TWOS[mine << 9 | used] |= 1 << c;
         }
+    for (int m = 0; m < 512; m++)
+        for (int c = 8; c >= 0; c--) TERNARY[m] = 3 * TERNARY[m] + (m >> c & 1);
+#ifdef UTTT_TRAIN
+    for (int p = 0; p < PATTERNS; p++)
+        for (int t = 0; t < 8; t++) {
+            int turned = 0, rest = p;
+            for (int c = 0; c < 9; c++, rest /= 3) {
+                int where = 1;
+                for (int i = 0; i < TURN[t][c]; i++) where *= 3;
+                turned += rest % 3 * where;
+            }
+            TURNED[t][p] = turned;
+        }
+#endif
 }
 
 #define KEY_MASK ((1ULL << 40) - 1)
@@ -236,6 +292,9 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
     // score the moves, leaving out those that let the opponent win at once
     int finishing = COMPLETES[my_won], last = th->killers[target + 1], count = 0;
     int scored[81];
+#ifdef UTTT_TRAIN
+    Parts parts[81];
+#endif
     th->expanded++;
     for (int boards = target < 0 ? FULL & ~closed : 1 << target; boards; boards &= boards - 1) {
         int b = low_bit(boards);
@@ -250,29 +309,39 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
             }
         }
         int twos = TWOS[m << 9 | used];
+        int here = pattern(m, used);
         for (int free = FULL & ~used; free; free &= free - 1) {
             int c = low_bit(free), move = b * 9 + c;
             int won = COMPLETES[m] >> c & 1;
             int closes = won || (used | 1 << c) == FULL;
-            int score = 200 * won + 40 * (twos >> c & 1);
+            int score = SCALE * (200 * won + 40 * (twos >> c & 1)) + W_PLAY(here, c);
+            int sent = -1, is_free = 0;
             if ((closes ? closed | 1 << b : closed) >> c & 1) {     // free choice
                 if (threat_boards) {
                     if (threat_boards & ~(1 << b)) continue;
                     if (!closes && (threat[b] & ~(1 << c))) continue;
                 }
-                score -= 200;
+                score += W_FREE - SCALE * 200;
+                is_free = 1;
             } else {
                 if (b == c) {
                     if (threat[b] & ~(1 << c)) continue;
-                    score += 10;
+                    score += SCALE * 10 + W_SAME;
                 } else if (threat[c]) continue;
-                score -= 10 * (9 - FILLED[board_of(taken, c)]);
+                int reply = board_of(taken, c);
+                // the opponent sees their squares first; include this move on its own board
+                sent = pattern(board_of(theirs, c), b == c ? reply | 1 << c : reply);
+                score += W_SEND(sent) - SCALE * 10 * (9 - FILLED[reply]);
                 // try early the moves that let the reply threaten to win that board:
                 // over many positions this needs fewer searched
-                if (COMPLETES[board_of(theirs, c)] & ~board_of(taken, c) & ~(b == c ? 1 << c : 0)) score += 12;
+                if (COMPLETES[board_of(theirs, c)] & ~board_of(taken, c) & ~(b == c ? 1 << c : 0)) score += SCALE * 12;
             }
-            if (move == last) score += 10;
-            if (move == first) score += 10000;
+            if (move == last) score += SCALE * 10 + W_KILLER;
+            if (move == first) score += 1 << 22;
+#ifdef UTTT_TRAIN
+            parts[move] = (Parts){here, c, sent, is_free, !is_free && b == c, move == last};
+#endif
+            (void)sent, (void)is_free;
             // insert in order, highest first
             int packed = score * 128 + move, i = count++;
             while (i && scored[i - 1] < packed) { scored[i] = scored[i - 1]; i--; }
@@ -324,7 +393,16 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
             best = value; best_move = move;
             if (value > at) {
                 at = value;
-                if (at >= beta) { th->killers[target + 1] = move; break; }
+                if (at >= beta) {
+                    th->killers[target + 1] = move;
+#ifdef UTTT_TRAIN
+                    if (i && depth <= train_depth) {    // the earlier moves were mistakes
+                        learn(&parts[move], i < 4 ? i : 4);
+                        for (int j = 0; j < i && j < 4; j++) learn(&parts[scored[j] & 127], -1);
+                    }
+#endif
+                    break;
+                }
             }
         }
     }
@@ -380,6 +458,24 @@ EXPORT void uttt_work(u64 *out) {
     out[1] = thread.probes;
     thread.expanded = thread.probes = 0;
 }
+
+// Like uttt_work(), but leaves the counts, so check() can see a search's work so far.
+EXPORT void uttt_peek(u64 *out) {
+    out[0] = thread.expanded;
+    out[1] = thread.probes;
+}
+
+// Use these WEIGHTS corrections from now on. 0 if `count` does not match.
+EXPORT int uttt_set_weights(const int16_t *values, int count) {
+    if (count != WEIGHTS) return 0;
+    memcpy(weights, values, sizeof weights);
+    return 1;
+}
+
+#ifdef UTTT_TRAIN
+EXPORT void uttt_get_weights(int16_t *values) { memcpy(values, weights, sizeof weights); }
+EXPORT void uttt_train_depth(int filled) { train_depth = filled; }
+#endif
 
 EXPORT void uttt_new_solve(void) {
     for (int i = 0; i < 10; i++) thread.killers[i] = -1;
@@ -669,7 +765,7 @@ static int place(Short *s, int player, int target, int budget) {
     if (seen->check == f.h && (seen->data & KEY_MASK) == f.extra
         && (int)(seen->data >> 40) - 1 >= budget) return 0;
 
-    if (--s->cap < 0 || (!(s->cap & 255) && now() > s->deadline)) {
+    if (--s->cap < 0 || (!(s->cap & 255) && (now() > s->deadline || LOAD(abort_all)))) {
         s->out_of_time = 1;
         return 0;
     }
@@ -798,7 +894,7 @@ EXPORT int uttt_shorten(const int *marks, int goal_target, int limit, double sec
             low++;
             attempt[0] = 2000;
         }
-        if (now() > s.deadline) break;
+        if (now() > s.deadline || LOAD(abort_all)) break;     // uttt_abort(1) stops it
     }
     int result = found ? (low >= high ? 1 : 2) : (low >= high ? 0 : -1);
     free(s.seen);
