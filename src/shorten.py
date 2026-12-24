@@ -230,8 +230,8 @@ def main() -> None:
     if args.code is None:
         shorten_records(60.0 if args.time is None else args.time)
         return
-    if args.time is None:
-        print("Searching with no time limit. Press Q to stop and see the best so far.", flush=True)
+    limit: str = "with no time limit" if args.time is None else f"for up to {args.time:g} s"
+    print(f"Searching {limit}. Press Q to stop and see the best so far.", flush=True)
     try:
         with keyboard() as pressed:
             best, proven = shorten(args.code, float("inf") if args.time is None else args.time, stop=pressed)

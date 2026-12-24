@@ -224,7 +224,7 @@ Retesting **overwrites** each record's time and score, even if the new time is s
 
 With `--back`, wherever a record takes longer than the next one (which has more open squares), one move is taken back in every possible way and each result is solved. Any that beats a record is saved.
 
-With `--fill`, an outlier is a record with a lower score than one with fewer open squares, or a missing number. X's and O's are removed from a harder record above it until the open squares match, and any harder result is saved. If that is not enough, it changes the last moves of hard records until the time runs out.
+With `--fill`, an outlier is a record that does not score at least 1.5 times (`--step`) the best with fewer open squares, or a missing number. X's and O's are removed from a harder record above it until the open squares match, and any harder result is saved. If that is not enough, it changes the last moves of hard records until the time runs out.
 
 ### Shorten codes
 
