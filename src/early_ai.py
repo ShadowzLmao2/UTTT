@@ -11,11 +11,15 @@
 # best guess, and after each game every position in it is nudged towards the
 # solver's answer. What it has learned is saved in early_ai_weights.xz, and
 # training carries on from there. Needs the C solver: run python build.py once.
+#
+# Each core plays, solves and learns from its own games, all changing one shared
+# set of weights. --cores sets how many to use (all of them unless you say).
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 import argparse
 import array
 import collections
+import ctypes
 import lzma
 import math
 import multiprocessing
@@ -23,6 +27,7 @@ import os
 import random
 import signal
 import time
+from typing import Any
 
 import lookahead
 import solve_game as sg
@@ -36,6 +41,7 @@ BIG = 4 * PATTERNS                  # where each group of weights starts
 TARGET = BIG + 4 ** 9
 SIZE = TARGET + 10                  # one for each target board, and one for "any"
 RATE = 0.1                          # how far one position moves the guess
+Weights = Any       # a list, or the block shared by the cores
 EXPLORE = 0.15                      # share of random moves while training, to see new games
 TABLE = 1 << 22                     # solver table entries for each core
 
@@ -67,12 +73,12 @@ def features(game: Game, turn: int = 0) -> list[int]:
     return found
 
 
-def guess(weights: list[float], game: Game) -> float:
+def guess(weights: Weights, game: Game) -> float:
     # From -1 (the player to move loses) to 1 (the player to move wins).
     return math.tanh(sum(weights[i] for i in features(game)))
 
 
-def choose(weights: list[float], game: Game, explore: float, rng: random.Random) -> Move:
+def choose(weights: Weights, game: Game, explore: float, rng: random.Random) -> Move:
     moves = lookahead.moves_in(game)
     if rng.random() < explore:
         return rng.choice(moves)
@@ -102,26 +108,64 @@ def early_game(players: list, open_squares: int) -> tuple[Game, list[Move]]:
     return game, moves
 
 
-def solve_moves(moves: list[Move]) -> tuple[list[Move], int]:
-    # Runs on its own core. The result with perfect play: 1 X wins, 0 draw, -1 O wins.
-    game = Game()
-    for move in moves:
-        game.play(*move)
+def solve_game(game: Game) -> int:
+    # The result with perfect play: 1 X wins, 0 draw, -1 O wins.
     if game.winner is not None:
-        return moves, 1 if game.winner == 0 else -1
+        return 1 if game.winner == 0 else -1
     if game.over:
-        return moves, 0
+        return 0
     solved = sg.solve(game, 81)
     assert solved is not None
-    return moves, solved[0] if game.player == 0 else -solved[0]
+    return solved[0] if game.player == 0 else -solved[0]
 
 
-def start_worker() -> None:
+shared: Weights             # in each worker: the weights every core reads and changes
+
+
+def start_worker(weights) -> None:
+    global shared
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     sg.MAX_TABLE = TABLE
+    shared = memoryview(weights).cast("B").cast("f")
 
 
-def learn(weights: list[float], moves: list[Move], result: int) -> float:
+def play_task(kind: str, number: int, seed: int, explore: float, open_squares: int):
+    # One whole game on one core: play, solve, and if training, learn from it.
+    # Gives (moves, result, guess error, the side the AI had in a test).
+    rng = random.Random(seed)
+
+    def ai(game: Game) -> Move:
+        return choose(shared, game, explore, rng)
+
+    def random_player(game: Game) -> Move:
+        return rng.choice(lookahead.moves_in(game))
+
+    def simple_player(game: Game) -> Move:     # one move ahead with lookahead.py's hand-made guess
+        if rng.random() < explore:
+            return random_player(game)
+
+        def value(move: Move) -> float:
+            game.play(*move)
+            if game.winner is not None:
+                found = 1e9
+            else:
+                found = 0 if game.over else -lookahead.evaluate(game)
+            game.undo()
+            return found + rng.random()
+
+        return max(lookahead.moves_in(game), key=value)
+
+    side = number % 2
+    players = [ai, ai]
+    if kind in ("random", "lookahead"):     # a test: the AI has X every other game
+        players[1 - side] = random_player if kind == "random" else simple_player
+    game, moves = early_game(players, open_squares)
+    result = solve_game(game)
+    error = learn(shared, moves, result) if kind == "train" else 0.0
+    return moves, result, error, side
+
+
+def learn(weights: Weights, moves: list[Move], result: int) -> float:
     # Nudge every position of the game towards the result. Returns how far off the
     # guesses were (0 is perfect).
     game, error, count = Game(), 0.0, 0
@@ -153,38 +197,35 @@ def load() -> tuple[list[float], int]:
     return values.tolist(), games
 
 
-def save(weights: list[float], games: int) -> None:
+def save(weights: Weights, games: int) -> None:
     # A new file is swapped in, so closing the window can't leave half a file.
     with lzma.open(FILE + ".tmp", "wb", preset=1) as file:
         file.write(f"{games}\n".encode() + array.array("f", weights).tobytes())
     os.replace(FILE + ".tmp", FILE)
 
 
-def run_games(pool, cores: int, count: float, make_players, open_squares: int, stop):
-    # Gives (moves, result, extra) for up to `count` games. The early moves are
-    # played here and the solving is shared between the cores.
-    waiting: collections.deque = collections.deque()
+def run_games(pool, args, kind: str, count: float, explore: float, stop):
+    # Gives what play_task() returns for up to `count` games, as each one finishes,
+    # with every core kept busy.
+    seeds = random.Random(1 if kind in ("random", "lookahead") else None)
+    waiting: list = []
     started = 0
     while True:
-        while started < count and len(waiting) < cores * 2 and not stop():
-            players, extra = make_players(started)
-            moves = early_game(players, open_squares)[1]
-            waiting.append((pool.apply_async(solve_moves, (moves,)), extra))
+        while started < count and len(waiting) < args.cores * 2 and not stop():
+            job = (kind, started, seeds.randrange(1 << 62), explore, args.open)
+            waiting.append(pool.apply_async(play_task, job))
             started += 1
-        if not waiting:
+        if not waiting or stop():
             return
-        job, extra = waiting[0]
-        while not job.ready():
-            if stop():
-                return
-            job.wait(0.1)
-        waiting.popleft()
-        yield (*job.get(), extra)
+        ready = [job for job in waiting if job.ready()]
+        if not ready:
+            waiting[0].wait(0.02)
+        for job in ready:
+            waiting.remove(job)
+            yield job.get()
 
 
-def train(args, pool, pressed) -> None:
-    weights, games = load()
-    rng = random.Random()
+def train(args, pool, pressed, weights: Weights, games: int) -> None:
     end = time.time() + args.limit if args.limit else math.inf
     stopped = False
 
@@ -193,23 +234,22 @@ def train(args, pool, pressed) -> None:
         stopped = stopped or pressed() or time.time() >= end
         return stopped
 
-    def make_players(_):
-        player = lambda game: choose(weights, game, EXPLORE, rng)
-        return [player, player], None
-
-    print(f"Training from {games:,} games. Q stops.", flush=True)
+    print(f"Training from {games:,} games on {args.cores} cores. Q stops.", flush=True)
     results: collections.Counter = collections.Counter()
     errors: list[float] = []
     saved = reported = time.time()
+    since = 0       # games since the last report
     try:
-        for moves, result, _ in run_games(pool, args.cores, math.inf, make_players, args.open, stop):
-            errors.append(learn(weights, moves, result))
+        for _, result, error, _ in run_games(pool, args, "train", math.inf, EXPLORE, stop):
+            errors.append(error)
             results[result] += 1
             games += 1
+            since += 1
             if time.time() - reported >= 10:
-                reported = time.time()
-                print(f"{games:,} games. Lately: X {results[1]}, draw {results[0]}, O {results[-1]}. "
+                print(f"{games:,} games ({since / (time.time() - reported):.0f} a second). "
+                      f"Lately: X {results[1]}, draw {results[0]}, O {results[-1]}. "
                       f"Guess error {sum(errors) / len(errors):.3f} (lower is better)", flush=True)
+                reported, since = time.time(), 0
                 results.clear()
                 errors.clear()
             if time.time() - saved >= 60:
@@ -220,56 +260,21 @@ def train(args, pool, pressed) -> None:
         print(f"Saved after {games:,} games.")
 
 
-def simulate(args, pool, pressed) -> None:
-    weights, games = load()
-    rng = random.Random()
+def simulate(args, pool, pressed, weights: Weights, games: int) -> None:
     print(f"AI trained on {games:,} games plays itself to {args.open} open squares.", flush=True)
-
-    def make_players(_):
-        player = lambda game: choose(weights, game, args.random, rng)
-        return [player, player], None
-
     results: collections.Counter = collections.Counter()
     names = {1: "X wins", 0: "draw  ", -1: "O wins"}
-    for moves, result, _ in run_games(pool, args.cores, args.games, make_players, args.open, pressed):
+    for moves, result, _, _ in run_games(pool, args, "simulate", args.games, args.random, pressed):
         results[result] += 1
         print(f"{sum(results.values()):>4}  {names[result]}  {sg.encode(Game(), moves)}", flush=True)
     print(f"With perfect play from there: X wins {results[1]}, draws {results[0]}, O wins {results[-1]}")
 
 
-def test(args, pool, pressed) -> None:
-    weights, games = load()
-    rng = random.Random(1)
-
-    def ai(game: Game) -> Move:
-        return choose(weights, game, args.random, rng)
-
-    def random_player(game: Game) -> Move:
-        return rng.choice(lookahead.moves_in(game))
-
-    def simple_player(game: Game) -> Move:     # one move ahead with lookahead.py's hand-made guess
-        if rng.random() < args.random:
-            return random_player(game)
-
-        def value(move: Move) -> float:
-            game.play(*move)
-            if game.winner is not None:
-                found = 1e9
-            else:
-                found = 0 if game.over else -lookahead.evaluate(game)
-            game.undo()
-            return found + rng.random()
-
-        return max(lookahead.moves_in(game), key=value)
-
+def test(args, pool, pressed, weights: Weights, games: int) -> None:
     print(f"AI trained on {games:,} games. Each side gets X half the time.")
-    for name, other in (("random moves", random_player), ("lookahead's guess", simple_player)):
-        def make_players(number, other=other):
-            side = number % 2
-            return ([ai, other] if side == 0 else [other, ai]), side
-
+    for name, kind in (("random moves", "random"), ("lookahead's guess", "lookahead")):
         tally: collections.Counter = collections.Counter()
-        for _, result, side in run_games(pool, args.cores, args.games, make_players, args.open, pressed):
+        for _, result, _, side in run_games(pool, args, kind, args.games, args.random, pressed):
             tally[result if side == 0 else -result] += 1
         played = sum(tally.values())
         if not played:
@@ -288,7 +293,7 @@ def main() -> None:
     parser.add_argument("--open", type=int, default=36, help="solve with this many open squares (36)")
     parser.add_argument("--random", type=float, default=0.05,
                         help="share of random moves in simulate and test, so games differ (0.05)")
-    parser.add_argument("--cores", type=int, default=os.cpu_count() or 1, help="cores used for solving")
+    parser.add_argument("--cores", type=int, default=os.cpu_count() or 1, help="cores to use (default: all)")
     args = parser.parse_args()
     args.limit = args.hours * 3600 + args.minutes * 60 + args.seconds     # 0: until Q
     if min(args.hours, args.minutes, args.seconds) < 0 or args.cores < 1:
@@ -298,9 +303,15 @@ def main() -> None:
     if sg.shared is None:
         sys.exit("The C solver is needed, or each game would take far too long: run python build.py")
 
-    with multiprocessing.Pool(args.cores, start_worker) as pool, keyboard() as pressed:
+    args.cores = min(args.cores, 60)        # Windows can't wait on more processes
+
+    loaded, games = load()
+    block = multiprocessing.RawArray(ctypes.c_float, SIZE)
+    weights = memoryview(block).cast("B").cast("f")
+    weights[:] = array.array("f", loaded)
+    with multiprocessing.Pool(args.cores, start_worker, (block,)) as pool, keyboard() as pressed:
         try:
-            {"train": train, "simulate": simulate, "test": test}[args.mode](args, pool, pressed)
+            {"train": train, "simulate": simulate, "test": test}[args.mode](args, pool, pressed, weights, games)
         except KeyboardInterrupt:
             print("Stopped.")
 

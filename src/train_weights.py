@@ -18,6 +18,10 @@
 # rejected round, so nothing is ruled out for good.
 # Delete weights.bin to go back to the hand-made ordering. Needs gcc.
 #
+# Training and testing run on all your cores (--cores sets how many). Each core
+# learns from its own positions, and what they learned is averaged after every
+# 100 positions a core.
+#
 # Q (or Ctrl+C) stops training, after testing what the last round learned. Press it
 # again to quit straight away.
 #
@@ -30,6 +34,7 @@ import ctypes
 import json
 import lzma
 import math
+import multiprocessing
 import os
 import random
 import shutil
@@ -46,6 +51,7 @@ from game import Game
 
 LOW = (1 << 63) - 1
 COUNT = fast_solve.WEIGHT_COUNT
+TABLE = 1 << 22                     # solver table entries for each core
 Weights = ctypes.c_int16 * COUNT
 HISTORY = os.path.join(fast_solve.HERE, "train_history.xz")
 FADE = 0.8          # how much of the memory of a bad change is left after the next one
@@ -66,20 +72,24 @@ def positions(seed: int, count: int, low: int, high: int) -> list:
     return found
 
 
-def load_trainer():
-    # Build the C solver with the learning code turned on, and load it.
+def build_trainer() -> str:
+    # Build the C solver with the learning code turned on. Returns the library's path.
     if not build.find_gcc():
         sys.exit("gcc was not found. On Windows: winget install BrechtSanders.WinLibs.POSIX.UCRT")
     path = os.path.join(fast_solve.HERE, "uttt_train.dll" if os.name == "nt" else "uttt_train.so")
     extra = ["-static"] if os.name == "nt" else ["-fPIC"]
     subprocess.run(["gcc", "-O3", "-march=native", "-shared", "-pthread", "-DUTTT_LIB", "-DUTTT_TRAIN",
                     *extra, os.path.join(fast_solve.HERE, "uttt.c"), "-o", path], check=True)
+    return path
+
+
+def open_trainer(path: str):
     lib = ctypes.CDLL(path)
     u64, i = ctypes.c_uint64, ctypes.c_int
     lib.uttt_init.argtypes = [u64]
     lib.uttt_search.argtypes = [u64] * 4 + [i] * 8 + [fast_solve.CHECK, ctypes.POINTER(i), ctypes.POINTER(u64)]
-    if not lib.uttt_init(sg.MAX_TABLE):
-        sys.exit("not enough memory for the table")
+    if not lib.uttt_init(TABLE):
+        raise MemoryError("not enough memory for the table: try fewer --cores")
     return lib
 
 
@@ -152,18 +162,105 @@ def solve(lib, state, watch: Watch, rate: float) -> tuple[int, int, int]:
     return result, total, max(1, round(nanoseconds * rate / 1000))
 
 
-def measure(lib, weights, tests: list, watch: Watch, rate: float, label: str) -> list[tuple[int, int, int]]:
-    # Solve the test positions with these weights and learning off.
-    lib.uttt_set_weights(Weights(*weights), COUNT)
+# ---- what runs on the other cores ----
+
+class Worker(Watch):
+    # A Watch that reads the presses counted by the main process.
+    def __init__(self, flag) -> None:
+        super().__init__()
+        self.flag = flag
+
+    def stopped(self) -> bool:
+        return self.flag.value >= self.limit
+
+
+worker: tuple       # (library, Worker, work rate), set in each worker process
+
+
+def start_worker(path: str, flag, rate: float) -> None:
+    global worker
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    worker = open_trainer(path), Worker(flag), rate
+
+
+def learn_task(weights: bytes, seed: int, size: int, open_range, learn_filled: int, end: float):
+    # Learn from `size` positions, starting from these weights. Gives the new
+    # weights, the positions done and their work.
+    lib, watch, rate = worker
+    watch.limit = 1
+    buffer = Weights.from_buffer_copy(weights)
+    lib.uttt_set_weights(buffer, COUNT)
+    lib.uttt_train_depth(learn_filled)
+    done = work = 0
+    try:
+        for state in positions(seed, size, *open_range):
+            if time.time() >= end:
+                break
+            work += solve(lib, state, watch, rate)[2]
+            done += 1
+    except Stopped:
+        pass
+    lib.uttt_get_weights(buffer)
+    return bytes(buffer), done, work
+
+
+def test_task(weights: bytes, state):
+    # Solve one test position with learning off. None if told to stop.
+    lib, watch, rate = worker
+    watch.limit = 2
+    lib.uttt_set_weights(Weights.from_buffer_copy(weights), COUNT)
     lib.uttt_train_depth(0)
-    found: list = []
-    work = 0
-    for state in tests:
-        show(f"{label} {bar(len(found) / len(tests))} {len(found)}/{len(tests)}  work {work:,}")
-        found.append(solve(lib, state, watch, rate))
-        work += found[-1][2]
+    try:
+        return solve(lib, state, watch, rate)
+    except Stopped:
+        return None
+
+
+# ---- the main process ----
+
+class Team:
+    def __init__(self, pool, cores: int, flag) -> None:
+        self.pool, self.cores, self.flag = pool, cores, flag
+
+    def wait(self, jobs: list, watch: Watch, progress: Callable[[int], str]) -> list:
+        # The results of all the jobs. Passes key presses on to the workers.
+        while True:
+            stop = watch.stopped()
+            self.flag.value = watch.presses
+            if stop and watch.limit > 1:
+                raise Stopped
+            ready = sum(job.ready() for job in jobs)
+            if ready == len(jobs):
+                return [job.get() for job in jobs]
+            show(progress(ready))
+            time.sleep(0.05)
+
+
+def measure(team: Team, weights, tests: list, watch: Watch, label: str) -> list[tuple[int, int, int]]:
+    # Solve the test positions with these weights, spread over the cores.
+    packed = bytes(Weights(*weights))
+    jobs = [team.pool.apply_async(test_task, (packed, state)) for state in tests]
+    found = team.wait(jobs, watch, lambda n: f"{label} {bar(n / len(tests))} {n}/{len(tests)}")
     show("")
+    if None in found:
+        raise Stopped
     return found
+
+
+def combine(start, results: list[bytes]):
+    # Each weight moves by the average change of the cores that changed it.
+    total: dict[int, list[int]] = {}
+    old = start[:]
+    for packed in results:
+        for i, (before, after) in enumerate(zip(old, Weights.from_buffer_copy(packed))):
+            if before != after:
+                entry = total.setdefault(i, [0, 0])
+                entry[0] += after - before
+                entry[1] += 1
+    merged = Weights(*old)
+    for i, (change, count) in total.items():
+        merged[i] = old[i] + round(change / count)
+    return merged
 
 
 def work_of(results: list) -> int:
@@ -234,6 +331,7 @@ def main() -> None:
     parser.add_argument("--hours", type=float, default=0, help="stop after this many hours")
     parser.add_argument("--minutes", type=float, default=0, help="added to --hours")
     parser.add_argument("--seconds", type=float, default=0, help="added to --hours and --minutes")
+    parser.add_argument("--cores", type=int, default=os.cpu_count() or 1, help="cores to use (default: all)")
     parser.add_argument("--restart", action="store_true", help="forget what made it worse before")
     parser.add_argument("--open", type=int, nargs=2, default=(30, 35), metavar=("LOW", "HIGH"),
                         help="open squares in the training positions (default 30 35)")
@@ -244,39 +342,43 @@ def main() -> None:
     args = parser.parse_args()
     if min(args.hours, args.minutes, args.seconds) < 0:
         parser.error("times can't be negative")
+    args.cores = min(args.cores, 60)        # Windows can't wait on more processes
+    if args.cores < 1:
+        parser.error("--cores must be above 0")
     if args.check_every < 1 or args.tests < 1:
         parser.error("--check-every and --tests must be above 0")
     args.limit = args.hours * 3600 + args.minutes * 60 + args.seconds     # 0: forever
     if args.restart and os.path.exists(HISTORY):
         os.remove(HISTORY)
 
-    lib = load_trainer()
+    path = build_trainer()
     rate = hardest_pos.factor()     # turns counts into the records' work score
     watch = Watch()
+    flag = multiprocessing.RawValue(ctypes.c_int, 0)
     old_handler = signal.signal(signal.SIGINT, lambda *_: watch.press())
     try:
-        with hardest_pos.keyboard() as pressed:
+        with multiprocessing.Pool(args.cores, start_worker, (path, flag, rate)) as pool, \
+                hardest_pos.keyboard() as pressed:
             watch.pressed = pressed
-            train(args, lib, watch, rate)
+            train(args, Team(pool, args.cores, flag), watch)
     except Stopped:
         say("Stopped. What was saved before this is kept.")
     finally:
         signal.signal(signal.SIGINT, old_handler)
 
 
-def train(args, lib, watch: Watch, rate: float) -> None:
+def train(args, team: Team, watch: Watch) -> None:
     best = fast_solve.load_weights() or array.array("h", bytes(2 * COUNT))
     counts, bad = load_history()
     say("Preparing test positions... (Q quits)")
     picking = positions(2, args.tests, 34, 40)
-    best_results = measure(lib, best, picking, watch, rate, "preparing")
+    best_results = measure(team, best, picking, watch, "preparing")
 
-    lib.uttt_set_weights(Weights(*best), COUNT)
     rng = random.Random()
-    buffer, previous = Weights(), Weights(*best)
+    previous = Weights(*best)
     end = time.time() + args.limit if args.limit else math.inf
     length = f"for {args.limit:,.0f} seconds" if args.limit else "until you stop it"
-    say(f"Training {length}. Q stops.")
+    say(f"Training {length} on {team.cores} cores. Q stops.")
 
     while time.time() < end and not watch.presses:
         number_of_round = counts["rounds"] + 1
@@ -285,28 +387,28 @@ def train(args, lib, watch: Watch, rate: float) -> None:
         work = 0
         watch.limit = 1
         watch.note = "Testing what was learned. Press Q again to quit."
-        lib.uttt_train_depth(args.learn_filled)
         try:
             while done < args.check_every and time.time() < end:
-                size = min(100, args.check_every - done)
-                number = 0
-                for number, state in enumerate(positions(rng.randrange(1 << 62), size, *args.open)):
-                    if time.time() >= end:
-                        break
-                    each = f"  work {work // (done + number):,} a position" if done + number else ""
-                    show(f"round {number_of_round} {bar((done + number) / args.check_every)} "
-                         f"{done + number:,} positions{each}")
-                    work += solve(lib, state, watch, rate)[2]
-                    counts["positions"] += 1
-                else:
-                    number += 1
-                done += number
-                lib.uttt_get_weights(buffer)
+                left = min(100 * team.cores, args.check_every - done)
+                sizes = [left // team.cores + (i < left % team.cores) for i in range(team.cores)]
+                packed = bytes(previous)
+                jobs = [team.pool.apply_async(learn_task, (packed, rng.randrange(1 << 62), size, args.open,
+                                                           args.learn_filled, end))
+                        for size in sizes if size]
+                each = f"  work {work // done:,} a position" if done else ""
+                results = team.wait(jobs, watch, lambda _: f"round {number_of_round} "
+                                    f"{bar(done / args.check_every)} {done:,} positions{each}")
+                learned = sum(n for _, n, _ in results)
+                if not learned:
+                    break
+                buffer = combine(previous, [packed for packed, n, _ in results if n])
                 hold_back(previous, buffer, bad)
-                lib.uttt_set_weights(buffer, COUNT)
                 ctypes.memmove(previous, buffer, ctypes.sizeof(buffer))
                 total = [t + w for t, w in zip(total, buffer)]
                 snapshots += 1
+                done += learned
+                work += sum(w for _, _, w in results)
+                counts["positions"] += learned
         except Stopped:
             pass
         show("")
@@ -316,14 +418,14 @@ def train(args, lib, watch: Watch, rate: float) -> None:
         watch.limit = 2     # one press lets the test finish
         watch.note = "Stopping after this test. Press Q again to quit."
         candidate = array.array("h", (round(t / snapshots) for t in total))
-        after = measure(lib, candidate, picking, watch, rate, "testing")
+        after = measure(team, candidate, picking, watch, "testing")
         whole, typical = compare(best_results, after)
         say(f"Round {number_of_round} ({done:,} positions): {percent(whole)} searched in total, "
             f"{percent(typical)} on a typical position than weights.bin")
         if whole < 1 and typical < 1:       # check it on positions it wasn't picked on
             final = positions(random.SystemRandom().randrange(1 << 62), args.tests * 2, 34, 40)
-            old = measure(lib, best, final, watch, rate, "new positions, old")
-            new = measure(lib, candidate, final, watch, rate, "new positions, new")
+            old = measure(team, best, final, watch, "new positions, old")
+            new = measure(team, candidate, final, watch, "new positions, new")
             whole, typical = compare(old, new)
             say(f"    New positions: {percent(whole)} in total, {percent(typical)} typical")
 
@@ -341,7 +443,6 @@ def train(args, lib, watch: Watch, rate: float) -> None:
             ctypes.memmove(previous, Weights(*best), ctypes.sizeof(previous))
         elif not (whole < 1 and typical < 1):
             say("    Not clearly better yet, so training carries on.")
-        lib.uttt_set_weights(previous, COUNT)      # the test changed the solver's weights
         save_history(counts, bad)
 
     say(f"So far: {counts['rounds']} rounds, {counts['kept']} saved, {counts['rejected']} thrown away, "
