@@ -20,7 +20,8 @@
 #
 # Training and testing run on all your cores (--cores sets how many). Each core
 # learns from its own positions, and what they learned is averaged after every
-# 100 positions a core.
+# 100 positions a core. Cores take those positions one at a time from a shared
+# count, so one that gets easy positions does more instead of waiting.
 #
 # Q (or Ctrl+C) stops training, after testing what the last round learned. Press it
 # again to quit straight away.
@@ -42,6 +43,7 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable
+from typing import Any
 
 import build
 import fast_solve
@@ -175,17 +177,28 @@ class Worker(Watch):
 
 
 worker: tuple       # (library, Worker, work rate), set in each worker process
+taken: Any              # positions of this batch the cores have started on, shared by all
 
 
-def start_worker(path: str, flag, rate: float) -> None:
-    global worker
+def start_worker(path: str, flag, rate: float, count) -> None:
+    global worker, taken
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    worker = open_trainer(path), Worker(flag), rate
+    worker, taken = (open_trainer(path), Worker(flag), rate), count
 
 
-def learn_task(weights: bytes, seed: int, size: int, open_range, learn_filled: int, end: float):
-    # Learn from `size` positions, starting from these weights. Gives the new
-    # weights, the positions done and their work.
+def next_position(batch: int) -> int | None:
+    # The number of the next position nobody has started, or None if there is none.
+    with taken.get_lock():
+        if taken.value >= batch:
+            return None
+        taken.value += 1
+        return taken.value - 1
+
+
+def learn_task(weights: bytes, seed: int, batch: int, open_range, learn_filled: int, end: float):
+    # Learn from positions of the batch until the cores have started them all,
+    # starting from these weights. Gives the new weights, the positions done and
+    # their work.
     lib, watch, rate = worker
     watch.limit = 1
     buffer = Weights.from_buffer_copy(weights)
@@ -193,9 +206,8 @@ def learn_task(weights: bytes, seed: int, size: int, open_range, learn_filled: i
     lib.uttt_train_depth(learn_filled)
     done = work = 0
     try:
-        for state in positions(seed, size, *open_range):
-            if time.time() >= end:
-                break
+        while time.time() < end and (number := next_position(batch)) is not None:
+            state = positions(seed + number, 1, *open_range)[0]
             work += solve(lib, state, watch, rate)[2]
             done += 1
     except Stopped:
@@ -219,8 +231,8 @@ def test_task(weights: bytes, state):
 # ---- the main process ----
 
 class Team:
-    def __init__(self, pool, cores: int, flag) -> None:
-        self.pool, self.cores, self.flag = pool, cores, flag
+    def __init__(self, pool, cores: int, flag, taken) -> None:
+        self.pool, self.cores, self.flag, self.taken = pool, cores, flag, taken
 
     def wait(self, jobs: list, watch: Watch, progress: Callable[[int], str]) -> list:
         # The results of all the jobs. Passes key presses on to the workers.
@@ -236,13 +248,23 @@ class Team:
             time.sleep(0.05)
 
 
-def measure(team: Team, weights, tests: list, watch: Watch, label: str) -> list[tuple[int, int, int]]:
-    # Solve the test positions with these weights, spread over the cores.
-    packed = bytes(Weights(*weights))
-    jobs = [team.pool.apply_async(test_task, (packed, state)) for state in tests]
-    found = team.wait(jobs, watch, lambda n: f"{label} {bar(n / len(tests))} {n}/{len(tests)}")
+def measure(team: Team, weights: list, tests: list, watch: Watch, label: str,
+            likely: list | None = None) -> list[list[tuple[int, int, int]]]:
+    # Solve the test positions with each of these weights, all spread over the
+    # cores together. `likely` holds earlier results for the same positions: the
+    # biggest go first, so that one isn't left running alone at the end.
+    order = list(range(len(tests)))
+    if likely:
+        order.sort(key=lambda i: likely[i][1], reverse=True)
+    packed = [bytes(Weights(*w)) for w in weights]
+    jobs: dict = {}
+    for i in order:
+        for n, data in enumerate(packed):
+            jobs[n, i] = team.pool.apply_async(test_task, (data, tests[i]))
+    team.wait(list(jobs.values()), watch, lambda n: f"{label} {bar(n / len(jobs))} {n}/{len(jobs)}")
     show("")
-    if None in found:
+    found = [[jobs[n, i].get() for i in range(len(tests))] for n in range(len(packed))]
+    if any(None in results for results in found):
         raise Stopped
     return found
 
@@ -355,12 +377,13 @@ def main() -> None:
     rate = hardest_pos.factor()     # turns counts into the records' work score
     watch = Watch()
     flag = multiprocessing.RawValue(ctypes.c_int, 0)
+    taken = multiprocessing.Value(ctypes.c_int, 0)
     old_handler = signal.signal(signal.SIGINT, lambda *_: watch.press())
     try:
-        with multiprocessing.Pool(args.cores, start_worker, (path, flag, rate)) as pool, \
+        with multiprocessing.Pool(args.cores, start_worker, (path, flag, rate, taken)) as pool, \
                 hardest_pos.keyboard() as pressed:
             watch.pressed = pressed
-            train(args, Team(pool, args.cores, flag), watch)
+            train(args, Team(pool, args.cores, flag, taken), watch)
     except Stopped:
         say("Stopped. What was saved before this is kept.")
     finally:
@@ -372,7 +395,7 @@ def train(args, team: Team, watch: Watch) -> None:
     counts, bad = load_history()
     say("Preparing test positions... (Q quits)")
     picking = positions(2, args.tests, 34, 40)
-    best_results = measure(team, best, picking, watch, "preparing")
+    best_results = measure(team, [best], picking, watch, "preparing")[0]
 
     rng = random.Random()
     previous = Weights(*best)
@@ -390,14 +413,14 @@ def train(args, team: Team, watch: Watch) -> None:
         try:
             while done < args.check_every and time.time() < end:
                 left = min(100 * team.cores, args.check_every - done)
-                sizes = [left // team.cores + (i < left % team.cores) for i in range(team.cores)]
                 packed = bytes(previous)
-                jobs = [team.pool.apply_async(learn_task, (packed, rng.randrange(1 << 62), size, args.open,
-                                                           args.learn_filled, end))
-                        for size in sizes if size]
+                team.taken.value = 0
+                task = (packed, rng.randrange(1 << 62), left, args.open, args.learn_filled, end)
+                jobs = [team.pool.apply_async(learn_task, task) for _ in range(team.cores)]
                 each = f"  work {work // done:,} a position" if done else ""
                 results = team.wait(jobs, watch, lambda _: f"round {number_of_round} "
-                                    f"{bar(done / args.check_every)} {done:,} positions{each}")
+                                    f"{bar((done + team.taken.value) / args.check_every)} "
+                                    f"{done + team.taken.value:,} positions{each}")
                 learned = sum(n for _, n, _ in results)
                 if not learned:
                     break
@@ -418,14 +441,13 @@ def train(args, team: Team, watch: Watch) -> None:
         watch.limit = 2     # one press lets the test finish
         watch.note = "Stopping after this test. Press Q again to quit."
         candidate = array.array("h", (round(t / snapshots) for t in total))
-        after = measure(team, candidate, picking, watch, "testing")
+        after = measure(team, [candidate], picking, watch, "testing", best_results)[0]
         whole, typical = compare(best_results, after)
         say(f"Round {number_of_round} ({done:,} positions): {percent(whole)} searched in total, "
             f"{percent(typical)} on a typical position than weights.bin")
         if whole < 1 and typical < 1:       # check it on positions it wasn't picked on
             final = positions(random.SystemRandom().randrange(1 << 62), args.tests * 2, 34, 40)
-            old = measure(team, best, final, watch, "new positions, old")
-            new = measure(team, candidate, final, watch, "new positions, new")
+            old, new = measure(team, [best, candidate], final, watch, "new positions")
             whole, typical = compare(old, new)
             say(f"    New positions: {percent(whole)} in total, {percent(typical)} typical")
 
