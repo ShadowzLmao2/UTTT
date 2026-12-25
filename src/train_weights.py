@@ -1,20 +1,25 @@
 # Learns which moves the C solver should try first, and saves it to weights.bin.
 #
-#     python train_weights.py                 train for 30 minutes
-#     python train_weights.py --minutes 120   train longer
-#     python train_weights.py --resume        start from the weights.bin you already have
+#     python train_weights.py                          train until you stop it
+#     python train_weights.py --hours 2                stop after 2 hours
+#     python train_weights.py --hours 1 --seconds 90   the times are added up
+#     python train_weights.py --restart                forget what made it worse before
 #
 # How it learns: when a move works (wins, or draws when winning is impossible)
 # after other moves were tried and failed, the working move's weights go up and the
 # failed moves' weights go down. If the first move works, or every move fails,
 # nothing changes. (A position where every move draws stops at the first one.)
 #
-# The weights are only saved if they search fewer positions than what you have now,
-# both on the positions used to pick them and on a final set never seen before.
+# It always starts from weights.bin, and trains in rounds. After each round the
+# result is tested, and if it searches fewer positions than weights.bin on both the
+# test positions and on new ones, it is saved at once. If it is worse overall, it
+# is thrown away, and the changes it made are remembered in train_history.xz: from
+# then on, weights move less in those directions. The memory fades with each
+# rejected round, so nothing is ruled out for good.
 # Delete weights.bin to go back to the hand-made ordering. Needs gcc.
 #
-# Q (or Ctrl+C) stops training at once, then checks what was learned and saves it
-# if it is better. Press it again to quit straight away without saving.
+# Q (or Ctrl+C) stops training, after testing what the last round learned. Press it
+# again to quit straight away.
 #
 # "work" is the same score hardest_pos.py gives: lower is better.
 import sys
@@ -22,6 +27,8 @@ sys.dont_write_bytecode = True  # no __pycache__ folders
 import argparse
 import array
 import ctypes
+import json
+import lzma
 import math
 import os
 import random
@@ -40,6 +47,9 @@ from game import Game
 LOW = (1 << 63) - 1
 COUNT = fast_solve.WEIGHT_COUNT
 Weights = ctypes.c_int16 * COUNT
+HISTORY = os.path.join(fast_solve.HERE, "train_history.xz")
+FADE = 0.8          # how much of the memory of a bad change is left after the next one
+HOLD = 32           # a remembered change of this size halves the movement that way
 
 
 def positions(seed: int, count: int, low: int, high: int) -> list:
@@ -187,17 +197,58 @@ def verdict(whole: float, typical: float) -> str:
     return "NO BETTER than your current weights"
 
 
+def load_history() -> tuple[dict, "array.array"]:
+    # (counts of rounds, for each weight the changes that made things worse).
+    counts = {"rounds": 0, "kept": 0, "rejected": 0, "positions": 0}
+    bad = array.array("f", bytes(4 * COUNT))
+    if os.path.exists(HISTORY):
+        try:
+            with lzma.open(HISTORY) as file:
+                saved = json.loads(file.readline())
+                values = array.array("f", file.read())
+            if len(values) == COUNT:
+                return {**counts, **saved}, values
+        except (OSError, ValueError, lzma.LZMAError):
+            pass
+        say("train_history.xz can't be used, so it is started again.")
+    return counts, bad
+
+
+def save_history(counts: dict, bad: "array.array") -> None:
+    # A new file is swapped in, so closing the window can't leave half a file.
+    with lzma.open(HISTORY + ".tmp", "wb", preset=1) as file:
+        file.write(json.dumps(counts).encode() + b"\n" + bad.tobytes())
+    os.replace(HISTORY + ".tmp", HISTORY)
+
+
+def hold_back(before, after, bad) -> None:
+    # Shrink the parts of a change that go the same way as ones that made it worse.
+    for i, (old, new, was) in enumerate(zip(before[:], after[:], bad)):
+        if old != new and (new - old) * was > 0:
+            after[i] = old + int((new - old) / (1 + abs(was) / HOLD))
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train the C solver's move-ordering weights.")
-    parser.add_argument("--minutes", type=float, default=30, help="how long to train (default 30)")
-    parser.add_argument("--resume", action="store_true", help="start from the current weights.bin")
+    parser = argparse.ArgumentParser(description="Train the C solver's move-ordering weights. "
+                                                 "Runs until you press Q unless a time is given.")
+    parser.add_argument("--hours", type=float, default=0, help="stop after this many hours")
+    parser.add_argument("--minutes", type=float, default=0, help="added to --hours")
+    parser.add_argument("--seconds", type=float, default=0, help="added to --hours and --minutes")
+    parser.add_argument("--restart", action="store_true", help="forget what made it worse before")
     parser.add_argument("--open", type=int, nargs=2, default=(30, 35), metavar=("LOW", "HIGH"),
                         help="open squares in the training positions (default 30 35)")
     parser.add_argument("--learn-filled", type=int, default=55,
                         help="only learn where at most this many squares are filled (default 55)")
-    parser.add_argument("--check-every", type=int, default=2000, help="positions between checks")
+    parser.add_argument("--check-every", type=int, default=2000, help="positions in a round")
     parser.add_argument("--tests", type=int, default=100, help="positions in each test set")
     args = parser.parse_args()
+    if min(args.hours, args.minutes, args.seconds) < 0:
+        parser.error("times can't be negative")
+    if args.check_every < 1 or args.tests < 1:
+        parser.error("--check-every and --tests must be above 0")
+    args.limit = args.hours * 3600 + args.minutes * 60 + args.seconds     # 0: forever
+    if args.restart and os.path.exists(HISTORY):
+        os.remove(HISTORY)
 
     lib = load_trainer()
     rate = hardest_pos.factor()     # turns counts into the records' work score
@@ -208,93 +259,93 @@ def main() -> None:
             watch.pressed = pressed
             train(args, lib, watch, rate)
     except Stopped:
-        say("Nothing was saved.")
+        say("Stopped. What was saved before this is kept.")
     finally:
         signal.signal(signal.SIGINT, old_handler)
 
 
 def train(args, lib, watch: Watch, rate: float) -> None:
-    current = fast_solve.load_weights() or array.array("h", bytes(2 * COUNT))
+    best = fast_solve.load_weights() or array.array("h", bytes(2 * COUNT))
+    counts, bad = load_history()
     say("Preparing test positions... (Q quits)")
     picking = positions(2, args.tests, 34, 40)
-    picking_before = measure(lib, current, picking, watch, rate, "preparing")
+    best_results = measure(lib, best, picking, watch, rate, "preparing")
 
-    lib.uttt_set_weights(Weights(*(current if args.resume else [0] * COUNT)), COUNT)
+    lib.uttt_set_weights(Weights(*best), COUNT)
     rng = random.Random()
-    buffer = Weights()
-    total = [0] * COUNT     # the average of the weights over time is steadier than the latest
-    snapshots = done = 0
-    checked = 0
-    best, best_score = None, 1.0
-    recent = 0              # average work score of the last 100 training positions
+    buffer, previous = Weights(), Weights(*best)
+    end = time.time() + args.limit if args.limit else math.inf
+    length = f"for {args.limit:,.0f} seconds" if args.limit else "until you stop it"
+    say(f"Training {length}. Q stops.")
 
-    def check() -> None:
-        # Test the average weights, keeping them if they are the best so far.
-        nonlocal checked, best, best_score
-        watch.limit = 2     # one press lets this check finish
-        watch.note = "Stopping after this check. Press Q again to quit without saving."
-        checked = done
-        latest = Weights(*buffer)
-        average = array.array("h", (round(t / snapshots) for t in total))
-        after = measure(lib, average, picking, watch, rate, "checking")
-        whole, typical = compare(picking_before, after)
-        score = math.sqrt(whole * typical)
-        say(f"{done} positions: {percent(whole)} searched in total, {percent(typical)} on a typical position, "
-            f"work {work_of(after):,} (current weights {work_of(picking_before):,})")
-        outcome = verdict(whole, typical)
-        if whole < 1 and typical < 1:
-            if score < best_score:
-                best, best_score = average, score
-                outcome += ". Best so far, so it is kept for the final check."
-            else:
-                outcome += ", but an earlier check was better."
-        say(f"    {outcome}")
-        lib.uttt_set_weights(latest, COUNT)     # carry on where training was
-
-    seconds = args.minutes * 60
-    end = time.time() + seconds
-    say(f"Training for {args.minutes:g} minutes. Q stops early.")
     while time.time() < end and not watch.presses:
-        watch.limit = 1
-        watch.note = "Checking what was learned. Press Q again to quit without saving."
-        lib.uttt_train_depth(args.learn_filled)
+        number_of_round = counts["rounds"] + 1
+        total = [0] * COUNT     # the average over the round is steadier than the latest
+        snapshots = done = 0
         work = 0
+        watch.limit = 1
+        watch.note = "Testing what was learned. Press Q again to quit."
+        lib.uttt_train_depth(args.learn_filled)
         try:
-            for number, state in enumerate(positions(rng.randrange(1 << 62), 100, *args.open)):
-                average_work = f"  work {recent:,} a position" if recent else ""
-                show(f"training {bar(1 - (end - time.time()) / seconds)} {done + number:,} positions{average_work}")
-                work += solve(lib, state, watch, rate)[2]
+            while done < args.check_every and time.time() < end:
+                size = min(100, args.check_every - done)
+                number = 0
+                for number, state in enumerate(positions(rng.randrange(1 << 62), size, *args.open)):
+                    if time.time() >= end:
+                        break
+                    each = f"  work {work // (done + number):,} a position" if done + number else ""
+                    show(f"round {number_of_round} {bar((done + number) / args.check_every)} "
+                         f"{done + number:,} positions{each}")
+                    work += solve(lib, state, watch, rate)[2]
+                    counts["positions"] += 1
+                else:
+                    number += 1
+                done += number
+                lib.uttt_get_weights(buffer)
+                hold_back(previous, buffer, bad)
+                lib.uttt_set_weights(buffer, COUNT)
+                ctypes.memmove(previous, buffer, ctypes.sizeof(buffer))
+                total = [t + w for t, w in zip(total, buffer)]
+                snapshots += 1
         except Stopped:
+            pass
+        show("")
+        if not snapshots:
             break
-        recent = round(work / 100)
-        done += 100
-        lib.uttt_get_weights(buffer)
-        total = [t + w for t, w in zip(total, buffer)]
-        snapshots += 1
-        if done - checked >= args.check_every:
-            check()
-    show("")
-    if done > checked:      # learned something since the last check
-        check()
 
-    if best is None:
-        say("No check beat what you have now, so nothing was saved.")
-        return
-    watch.limit = 2
-    watch.note = "Finishing the final check. Press Q again to quit without saving."
-    say("Final check on new positions...")
-    final = positions(random.SystemRandom().randrange(1 << 62), args.tests * 2, 34, 40)
-    before = measure(lib, current, final, watch, rate, "final, old")
-    after = measure(lib, best, final, watch, rate, "final, new")
-    whole, typical = compare(before, after)
-    say(f"New positions: {percent(whole)} searched in total, {percent(typical)} on a typical position, "
-        f"work {work_of(after):,} (current weights {work_of(before):,})")
-    say(f"    {verdict(whole, typical)}")
-    if whole < 1 and typical < 1:
-        fast_solve.save_weights(best)
-        say("Saved weights.bin. Run python build.py once if uttt.dll is older than this file.")
-    else:
-        say("The gain did not hold up on new positions, so nothing was saved.")
+        watch.limit = 2     # one press lets the test finish
+        watch.note = "Stopping after this test. Press Q again to quit."
+        candidate = array.array("h", (round(t / snapshots) for t in total))
+        after = measure(lib, candidate, picking, watch, rate, "testing")
+        whole, typical = compare(best_results, after)
+        say(f"Round {number_of_round} ({done:,} positions): {percent(whole)} searched in total, "
+            f"{percent(typical)} on a typical position than weights.bin")
+        if whole < 1 and typical < 1:       # check it on positions it wasn't picked on
+            final = positions(random.SystemRandom().randrange(1 << 62), args.tests * 2, 34, 40)
+            old = measure(lib, best, final, watch, rate, "new positions, old")
+            new = measure(lib, candidate, final, watch, rate, "new positions, new")
+            whole, typical = compare(old, new)
+            say(f"    New positions: {percent(whole)} in total, {percent(typical)} typical")
+
+        counts["rounds"] += 1
+        if whole < 1 and typical < 1:
+            counts["kept"] += 1
+            best, best_results = candidate, after
+            fast_solve.save_weights(best)
+            say("    Better on both, so weights.bin is saved.")
+        if whole * typical > 1:     # worse overall: remember it and go back
+            counts["rejected"] += 1
+            for i, (new_value, old_value) in enumerate(zip(candidate, best)):
+                bad[i] = bad[i] * FADE + (new_value - old_value)
+            say("    Worse, so it is thrown away and remembered.")
+            ctypes.memmove(previous, Weights(*best), ctypes.sizeof(previous))
+        elif not (whole < 1 and typical < 1):
+            say("    Not clearly better yet, so training carries on.")
+        lib.uttt_set_weights(previous, COUNT)      # the test changed the solver's weights
+        save_history(counts, bad)
+
+    say(f"So far: {counts['rounds']} rounds, {counts['kept']} saved, {counts['rejected']} thrown away, "
+        f"{counts['positions']:,} positions. Run python build.py once if uttt.dll is older than weights.bin.")
 
 
 if __name__ == "__main__":

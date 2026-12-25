@@ -89,9 +89,13 @@ static uint16_t TURNED[8][PATTERNS];
 static int train_depth = 81;    // learn only where at most this many squares are filled
 typedef struct { int play, cell, send, is_free, same, killer; } Parts;
 
+// No weight may outgrow this (10 points of the hand-made score). Without it the
+// weights kept growing until they drowned out that score, and training made the
+// solver search more positions instead of fewer.
+#define LIMIT (10 * SCALE)
 static void nudge(int16_t *w, int by) {
-    int v = *w + by;
-    *w = (int16_t)(v > 30000 ? 30000 : v < -30000 ? -30000 : v);
+    int v = *w + by - *w * (by < 0 ? -by : by) / LIMIT;
+    *w = (int16_t)(v > LIMIT ? LIMIT : v < -LIMIT ? -LIMIT : v);
 }
 static void learn(const Parts *p, int by) {
     for (int t = 0; t < 8; t++) {   // rotations and mirror images teach the same thing
