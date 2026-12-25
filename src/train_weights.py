@@ -26,6 +26,10 @@
 # Q (or Ctrl+C) stops training, after testing what the last round learned. Press it
 # again to quit straight away.
 #
+# Improvement is shown for this session and in total (against the hand-made
+# ordering) at the start, after each save and at the end. It is measured on
+# positions that are never used to decide what gets saved, so it isn't flattering.
+#
 # "work" is the same score hardest_pos.py gives: lower is better.
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
@@ -315,6 +319,19 @@ def verdict(whole: float, typical: float) -> str:
     return "NO BETTER than your current weights"
 
 
+def improvement(before: list, now: list) -> str:
+    # How many fewer (or more) positions are searched now than before.
+    if before == now:
+        return "no change"
+    whole, typical = compare(before, now)
+    return f"{percent(whole)} positions searched in total, {percent(typical)} on a typical position"
+
+
+def show_progress(hand_made: list, start: list, now: list) -> None:
+    say(f"    Improvement this session: {improvement(start, now)}")
+    say(f"    Improvement in total:     {improvement(hand_made, now)}  (against no training)")
+
+
 def load_history() -> tuple[dict, "array.array"]:
     # (counts of rounds, for each weight the changes that made things worse).
     counts = {"rounds": 0, "kept": 0, "rejected": 0, "positions": 0}
@@ -395,6 +412,12 @@ def train(args, team: Team, watch: Watch) -> None:
     say("Preparing test positions... (Q quits)")
     picking = positions(2, args.tests, 34, 40)
     best_results = measure(team, [best], picking, watch, "preparing")[0]
+    # The same positions every run, and never used to choose what is saved.
+    report = positions(3, args.tests * 2, 34, 40)
+    hand_made, start = measure(team, [array.array("h", bytes(2 * COUNT)), best], report, watch, "preparing")
+    now = start
+    say("So far:")
+    show_progress(hand_made, start, now)
 
     rng = random.Random()
     previous = Weights(*best)
@@ -456,6 +479,11 @@ def train(args, team: Team, watch: Watch) -> None:
             best, best_results = candidate, after
             fast_solve.save_weights(best)
             say("    Better on both, so weights.bin is saved.")
+            try:
+                now = measure(team, [best], report, watch, "measuring improvement", start)[0]
+                show_progress(hand_made, start, now)
+            except Stopped:     # stopped twice: the weights are saved all the same
+                now = None
         if whole * typical > 1:     # worse overall: remember it and go back
             counts["rejected"] += 1
             for i, (new_value, old_value) in enumerate(zip(candidate, best)):
@@ -465,9 +493,13 @@ def train(args, team: Team, watch: Watch) -> None:
         elif not (whole < 1 and typical < 1):
             say("    Not clearly better yet, so training carries on.")
         save_history(counts, bad)
+        if now is None:
+            break
 
     say(f"So far: {counts['rounds']} rounds, {counts['kept']} saved, {counts['rejected']} thrown away, "
         f"{counts['positions']:,} positions. Run python fast_solve.py once if uttt.dll is older than weights.bin.")
+    if now is not None:
+        show_progress(hand_made, start, now)
 
 
 if __name__ == "__main__":
