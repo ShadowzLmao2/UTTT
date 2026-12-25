@@ -16,9 +16,13 @@
 
 import sys
 import time
+import urllib.error
+import urllib.request
 sys.dont_write_bytecode = True  # no __pycache__ folders
+import base64
 import copy
 import gzip
+import json
 import math
 import multiprocessing
 import os
@@ -30,7 +34,6 @@ from functools import lru_cache
 # each solver process imports this file again, so stop pygame greeting every time
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame
-import cloud
 import solve_game
 from parallel import DEFAULT_CORES
 from analyze import from_moves
@@ -1169,6 +1172,98 @@ TRIES: tuple[float, float] = (0.25, 3.0)  # seconds for a move's first and secon
 FULL_SPEED_MOVES: int = 36  # the solver is throttled until this many moves are played
 
 
+# ---- Keeping results on GitHub ----
+# Every upload adds a new file to the repository's "evaluations" folder, and nothing
+# there is ever changed or deleted. Set github_evaluations in config.py to
+# "yourname/repository", and put a token that can read and write that repository's
+# contents in the GITHUB_TOKEN environment variable. Never write the token into a
+# file in the repository.
+CLOUD_FOLDER: str = "evaluations"
+UNKNOWN_RESULT: int = 3        # a move's result when it could not be solved
+Entries = dict[int, bytearray]      # position -> pairs of bytes (move, result)
+
+
+def pack_results(entries: Entries) -> bytes:
+    # For each position: 23 bytes of key, how many moves, then the pairs.
+    # A plain format, so reading a downloaded file can never run code.
+    data = bytearray()
+    for key, pairs in entries.items():
+        data += key.to_bytes(23, "big") + bytes((len(pairs) // 2,)) + pairs
+    return gzip.compress(bytes(data))
+
+
+def merge_results(into: Entries, packed: bytes) -> None:
+    # Add a packed file's results. A solved result is never replaced by unknown.
+    data: bytes = gzip.decompress(packed)
+    at: int = 0
+    while at < len(data):
+        key: int = int.from_bytes(data[at:at + 23], "big")
+        end: int = at + 24 + 2 * data[at + 23]
+        if end > len(data):
+            raise ValueError("the file is cut short")
+        pairs: bytearray = into.setdefault(key, bytearray())
+        for move, value in zip(data[at + 24:end:2], data[at + 25:end:2]):
+            i: int = pairs[0::2].find(move)
+            if i < 0:
+                pairs += bytes((move, value))
+            elif value != UNKNOWN_RESULT:
+                pairs[2 * i + 1] = value
+        at = end
+
+
+def new_results(entries: Entries, already: Entries) -> Entries:
+    # The solved results in `entries` that `already` doesn't have.
+    found: Entries = {}
+    for key, pairs in entries.items():
+        old: bytearray = already.get(key, bytearray())
+        have: set = set(zip(old[0::2], old[1::2]))
+        extra = bytearray()
+        for move, value in zip(pairs[0::2], pairs[1::2]):
+            if value != UNKNOWN_RESULT and (move, value) not in have:
+                extra += bytes((move, value))
+        if extra:
+            found[key] = extra
+    return found
+
+
+def github_request(repository: str, path: str, body: dict | None = None, raw: bool = False) -> bytes:
+    token: str = os.environ.get("GITHUB_TOKEN", "")
+    if not token:
+        raise OSError("the GITHUB_TOKEN environment variable is not set")
+    message = urllib.request.Request(
+        f"https://api.github.com/repos/{repository}{path}",
+        data=None if body is None else json.dumps(body).encode(),
+        method="GET" if body is None else "PUT",
+        headers={"Authorization": f"Bearer {token}",
+                 "Accept": "application/vnd.github.raw+json" if raw else "application/vnd.github+json"})
+    with urllib.request.urlopen(message, timeout=30) as reply:
+        return reply.read()
+
+
+def download_results(repository: str) -> Entries:
+    # Everything saved in the repository. It is kept in memory, not on disk.
+    try:
+        listing: list = json.loads(github_request(repository, f"/contents/{CLOUD_FOLDER}"))
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        github_request(repository, "")     # fails too if the repository itself can't be seen
+        return {}                   # nothing has been uploaded yet
+    entries: Entries = {}
+    for item in listing:
+        if item["name"].endswith(".bin.gz"):
+            merge_results(entries, github_request(repository, f"/contents/{CLOUD_FOLDER}/{item['name']}", raw=True))
+    return entries
+
+
+def upload_results(repository: str, entries: Entries) -> None:
+    # Add the entries as a new file. GitHub refuses to overwrite an existing one
+    # this way, so what is already there stays as it is.
+    name: str = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}.bin.gz"
+    github_request(repository, f"/contents/{CLOUD_FOLDER}/{name}",
+            {"message": "Add evaluations", "content": base64.b64encode(pack_results(entries)).decode()})
+
+
 SAVE_FILE: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evaluations_new.bin.gz")
 OLD_FILE: str = os.path.join(os.path.dirname(SAVE_FILE), "evaluations_top_left.pkl.gz")
 ESTIMATES_FILE: str = os.path.join(os.path.dirname(SAVE_FILE), "estimates.pkl.gz")
@@ -1187,17 +1282,17 @@ def load_evaluations() -> bool:
     # file can't be read, so that it is left alone instead of being saved over.
     if REPOSITORY:
         try:
-            on_github.update(cloud.download(REPOSITORY))
+            on_github.update(download_results(REPOSITORY))
             solved.update((key, bytearray(pairs)) for key, pairs in on_github.items())
         except Exception as error:      # offline, no token, a wrong name...
             print(f"Could not download the evaluations from GitHub: {error}")
     try:
         if os.path.exists(OLD_FILE):    # your own file from the earlier version
             with gzip.open(OLD_FILE, "rb") as file:
-                cloud.merge(solved, cloud.pack(pickle.load(file)))
+                merge_results(solved, pack_results(pickle.load(file)))
         if os.path.exists(SAVE_FILE):
             with open(SAVE_FILE, "rb") as file:
-                cloud.merge(solved, file.read())
+                merge_results(solved, file.read())
     except Exception as error:     # a damaged file can raise almost anything
         print(f"Could not read the saved evaluations, so nothing will be saved: {error}")
         return False
@@ -1209,7 +1304,7 @@ def save_evaluations() -> bool:
     # leave half a file.
     try:
         with open(SAVE_FILE + ".tmp", "wb") as file:
-            file.write(cloud.pack(cloud.new_results(solved, on_github)))
+            file.write(pack_results(new_results(solved, on_github)))
         os.replace(SAVE_FILE + ".tmp", SAVE_FILE)
         if os.path.exists(OLD_FILE):    # its results are in the new file now
             os.remove(OLD_FILE)
@@ -1247,10 +1342,10 @@ def save_estimates() -> None:
 def upload_evaluations() -> None:
     # Send the new results to GitHub, then free the space on this device. If
     # anything fails the local file stays, and the next run tries again.
-    new: dict[int, bytearray] = cloud.new_results(solved, on_github)
+    new: dict[int, bytearray] = new_results(solved, on_github)
     try:
         if new:
-            cloud.upload(REPOSITORY, new)
+            upload_results(REPOSITORY, new)
         os.remove(SAVE_FILE)
     except Exception as error:
         print(f"Could not upload to GitHub, so the results stay on this device: {error}")

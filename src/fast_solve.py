@@ -2,8 +2,11 @@
 # Without the library nothing changes and the Python search is used.
 #
 #     python fast_solve.py     build the library (needs gcc)
+#
+# Run it again after changing uttt.c.
 import array
 import ctypes
+import glob
 import os
 import shutil
 import signal
@@ -43,6 +46,23 @@ def load_weights() -> "array.array | None":
         print("weights.bin is damaged or out of date, so it is not used.", file=sys.stderr)
         return None
     return values
+
+
+def find_gcc() -> bool:
+    # True if gcc can be run, adding its folder to PATH if that is what it takes.
+    if shutil.which("gcc"):
+        return True
+    if os.name != "nt":
+        return False
+    local: str = os.environ.get("LOCALAPPDATA", "")
+    program_files: str = os.environ.get("ProgramFiles", r"C:\Program Files")
+    for pattern in (os.path.join(local, r"Microsoft\WinGet\Packages\*WinLibs*\mingw64\bin\gcc.exe"),
+                    os.path.join(program_files, r"WinGet\Packages\*WinLibs*\mingw64\bin\gcc.exe"),
+                    r"C:\msys64\ucrt64\bin\gcc.exe"):
+        for found in glob.glob(pattern):
+            os.environ["PATH"] = os.path.dirname(found) + os.pathsep + os.environ["PATH"]
+            return True
+    return False
 
 
 def build() -> None:
@@ -115,7 +135,7 @@ def install(sg) -> None:
         if hasattr(lib, "uttt_set_weights"):
             lib.uttt_set_weights((ctypes.c_int16 * WEIGHT_COUNT)(*weights), WEIGHT_COUNT)
         else:
-            print("Run python build.py to use the learned weights.", file=sys.stderr)
+            print("Run python fast_solve.py to use the learned weights.", file=sys.stderr)
     lib.uttt_init.argtypes = [u64]
     lib.uttt_search.argtypes = [u64] * 4 + [i] * 8 + [CHECK, ctypes.POINTER(i), ctypes.POINTER(u64)]
     size = 0
@@ -283,7 +303,7 @@ def install(sg) -> None:
 
         sg.fast_progress = progress
     else:
-        print("uttt.c has changed: run python build.py to get the progress bars.", file=sys.stderr)
+        print("uttt.c has changed: run python fast_solve.py to get the progress bars.", file=sys.stderr)
 
     sg.search = search
     sg.shared = (ready, work, lib.uttt_abort, clear)
@@ -295,7 +315,10 @@ if __name__ == "__main__":
         sys.dont_write_bytecode = True
         train()
         sys.exit()
+    sys.dont_write_bytecode = True  # no __pycache__ folders
+    if not find_gcc():
+        sys.exit("gcc was not found. On Windows: winget install BrechtSanders.WinLibs.POSIX.UCRT")
     try:
         build()
     except (OSError, subprocess.CalledProcessError) as problem:
-        sys.exit(f"Could not build: {problem}")
+        sys.exit(f"Could not build: {problem}\nClose any running solver windows and try again.")

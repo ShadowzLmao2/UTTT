@@ -10,7 +10,7 @@
 # big board looks). Added up, they guess who will win. It plays the move with the
 # best guess, and after each game every position in it is nudged towards the
 # solver's answer. What it has learned is saved in early_ai_weights.xz, and
-# training carries on from there. Needs the C solver: run python build.py once.
+# training carries on from there. Needs the C solver: run python fast_solve.py once.
 #
 # Each core plays, solves and learns from its own games, all changing one shared
 # set of weights. --cores sets how many to use (all of them unless you say).
@@ -301,7 +301,7 @@ def main() -> None:
     if args.games is None:
         args.games = 200 if args.mode == "test" else 10
     if sg.shared is None:
-        sys.exit("The C solver is needed, or each game would take far too long: run python build.py")
+        sys.exit("The C solver is needed, or each game would take far too long: run python fast_solve.py")
 
     args.cores = min(args.cores, 60)        # Windows can't wait on more processes
 

@@ -221,7 +221,7 @@ def main() -> None:
     if not 1 <= args.moves <= 6 or not 1 <= args.depth <= 30 or args.cores < 1:
         parser.error("--moves must be 1-6, --depth 1-30 and --cores at least 1")
     if not sg.fast_lookahead:
-        sys.exit("This needs the C solver. Run: python build.py")
+        sys.exit("This needs the C solver. Run: python fast_solve.py")
 
     print("Listing openings...", flush=True)
     levels, replies = build(args.moves)

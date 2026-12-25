@@ -37,7 +37,7 @@ Run all commands from the `src` folder. You need Python 3.10 or newer.
 ```sh
 pip install pygame                                 # for the window
 winget install BrechtSanders.WinLibs.POSIX.UCRT    # Windows, if you don't have gcc
-python build.py                                    # build the C solver
+python fast_solve.py                                    # build the C solver
 ```
 
 The solver runs without building, but it is much faster built.
@@ -54,6 +54,7 @@ The solver runs without building, but it is much faster built.
 | `python main.py --ai x` | The AI is X, you are O |
 | `python main.py --ai both` | The AI plays itself |
 | `python main.py --ai both --depth 8` | The AI looks exactly 8 moves ahead |
+| `python main.py --3x3` | Ordinary 3x3 tic-tac-toe |
 | `python standardttt.py` | Ordinary 3x3 tic-tac-toe |
 
 Without `--depth`, the AI decides how far to look based on how long it takes. Press Ctrl+C to stop a game.
@@ -168,7 +169,7 @@ python prove.py --leaf 36        # open squares at which the exact solver takes 
 ### Test and time the solver
 
 ```sh
-python test_solve.py                          # check the answers are still correct
+python benchmark.py --test                          # check the answers are still correct
 python benchmark.py                           # default timing test
 python benchmark.py 30 33 36 --cores 6        # choose open squares and CPU cores
 python benchmark.py --games 20 --limit 60     # more games, longer time limit
@@ -211,7 +212,7 @@ It is worked out from counts of the solver's work instead of a stopwatch, so it 
 - The speed of each version of the code is measured once and saved in `hardest_pos_speed.txt`. Close other programs while it measures.
 - Copy that file with the code so another computer gives the same scores. Both computers need the C solver built.
 - For the same position, a lower score means better code. Differences of a few percent between versions are not reliable.
-- After changing `uttt.c`, run `python build.py` before measuring anything.
+- After changing `uttt.c`, run `python fast_solve.py` before measuring anything.
 
 ### Retest
 
@@ -324,16 +325,14 @@ Possible positions after each turn. Positions that match after rotating, flippin
 | `game.py` | Rules of the game |
 | `solve_game.py` | The exact solver |
 | `uttt.c` | The same search in C |
-| `fast_solve.py`, `build.py` | Build and use the C solver |
+| `fast_solve.py` | Build and use the C solver |
 | `parallel.py` | Solving on several CPU cores |
-| `gui.py` | The window |
-| `main.py`, `functions.py`, `standardttt.py` | Terminal games |
-| `analyze.py` | Solve one position |
+| `gui.py` | The window, and saving its results |
+| `main.py` | Terminal games |
+| `analyze.py` | Solve one position, and keep the slowest ones |
 | `lookahead.py` | Rate moves a few turns ahead |
 | `prove.py` | Build a table of best moves |
 | `hardest_pos.py`, `retest.py`, `shorten.py` | Records |
-| `slow_records.py` | Keeps the slowest positions |
-| `benchmark.py`, `test_solve.py` | Timing and correctness tests |
-| `cloud.py` | Keeps GUI results on GitHub |
+| `benchmark.py` | Timing and correctness tests |
 | `config.py` | Settings |
 | `OPTIMIZATION_LOG.md` | Notes on past speed changes |

@@ -45,7 +45,6 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-import build
 import fast_solve
 import hardest_pos
 import solve_game as sg
@@ -76,7 +75,7 @@ def positions(seed: int, count: int, low: int, high: int) -> list:
 
 def build_trainer() -> str:
     # Build the C solver with the learning code turned on. Returns the library's path.
-    if not build.find_gcc():
+    if not fast_solve.find_gcc():
         sys.exit("gcc was not found. On Windows: winget install BrechtSanders.WinLibs.POSIX.UCRT")
     path = os.path.join(fast_solve.HERE, "uttt_train.dll" if os.name == "nt" else "uttt_train.so")
     extra = ["-static"] if os.name == "nt" else ["-fPIC"]
@@ -468,7 +467,7 @@ def train(args, team: Team, watch: Watch) -> None:
         save_history(counts, bad)
 
     say(f"So far: {counts['rounds']} rounds, {counts['kept']} saved, {counts['rejected']} thrown away, "
-        f"{counts['positions']:,} positions. Run python build.py once if uttt.dll is older than weights.bin.")
+        f"{counts['positions']:,} positions. Run python fast_solve.py once if uttt.dll is older than weights.bin.")
 
 
 if __name__ == "__main__":
