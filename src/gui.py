@@ -834,25 +834,26 @@ def move_score(game: Game, move: Move) -> float | None:
 
 def evaluation(game: Game) -> float | None:
     # The best of the legal moves for the player to move, from -1 to 1, using what
-    # the solver has proved where it has.
-    # Until this position has been searched as far as the one before it, keep
-    # showing what that deeper search said about the move that was played.
+    # the solver has proved where it has. None if there is nothing to go on yet.
     proven: int | None = position_value(game)
     if proven is not None:
         return float(proven)
+    # what the search of the position before said about the move that was played
+    earlier: float | None = None
+    deeper: bool = False
     if game.history:
-        before: Game = copy.deepcopy(game)
-        before.undo()
-        if estimated.get(position_key(game), 0) < estimated.get(position_key(before), 0):
-            board: int = game.history[-1][0]
-            cell: int = (game.marks[before.player][board] ^ before.marks[before.player][board]).bit_length() - 1
-            played: Move = min((t[board], t[cell]) for t in SYMMETRIES if mirrors(before, t))
-            guess: float | None = estimate_of(before, played)
-            if guess is not None:
-                return -guess
-    values: list[float] = [value for move in view_moves(game)
-                           if (value := move_score(game, move)) is not None]
-    return max(values) if values else None
+        before, played = last_move(game)
+        guess: float | None = estimate_of(before, played)
+        if guess is not None:
+            earlier = -guess
+            # keep showing it until this position has been searched as far
+            deeper = estimated.get(position_key(game), 0) < estimated.get(position_key(before), 0)
+    if deeper:
+        return earlier
+    values: list[float | None] = [move_score(game, move) for move in view_moves(game)]
+    if not values or None in values:    # a few proven losses don't make the position lost
+        return earlier
+    return max(values)
 
 
 def draw_gear(screen: pygame.Surface, centre: tuple[int, int], radius: int, color: Color) -> None:
@@ -895,12 +896,18 @@ def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool)
         text = "Off" if not hints else "..." if best is None else number(lead)
         label = get_font(px(30)).render(text, True, ahead)
         screen.blit(label, label.get_rect(center=(x + px(107), top + px(48))))
+        depth: int = estimated.get(position_key(game), 0)
+        note: str = ("" if not hints else "proven" if position_value(game) is not None
+                     else f"depth {depth}" if depth else "")
+        small: pygame.Surface = get_font(px(18)).render(note, True, INK)
+        screen.blit(small, small.get_rect(midright=(x + px(214), top + px(48))))
         bar: pygame.Rect = pygame.Rect(x + px(24), top + px(72), px(166), px(12))
         for player, across in ((1, x + px(8)), (0, x + px(206))):
             mark: pygame.Surface = get_font(px(30)).render("XO"[player], True, colors[player])
             screen.blit(mark, mark.get_rect(center=(across, bar.centery)))
         pygame.draw.rect(screen, FAINT, bar, px(1), border_radius=px(5))
-        end: int = bar.centerx + round(lead * bar.w / 2)
+        # a square root, as most leads are small and would hardly show otherwise
+        end: int = bar.centerx + round(math.copysign(math.sqrt(abs(lead)), lead) * bar.w / 2)
         if end != bar.centerx:
             pygame.draw.rect(screen, ahead, (min(bar.centerx, end), bar.y + px(2),
                                              abs(end - bar.centerx), bar.h - px(4)))
@@ -1662,35 +1669,46 @@ def evaluate_moves(game: Game, moves: list[Move], depth: int) -> list[tuple[Move
     return values
 
 
+# Processes that search moves for the evaluations, one move each at a time. Each
+# can use up to 128 MB for its table.
+EVALUATORS: int = max(1, min(4, (os.cpu_count() or 1) // 2))
+GRACE: float = 0.5      # seconds an out of date search gets to finish before it is stopped
+
+
 class Evaluator:
-    # Fills in `estimates` in another process: first for the position on the board,
-    # then for the earlier ones, shallow first. No search is long, so none is stopped.
+    # Fills in `estimates` in other processes: first for the position on the board,
+    # then for the earlier ones, shallow first. Deep searches can take a long time.
 
     def __init__(self) -> None:
-        self.pool: Pool = multiprocessing.Pool(1)
-        self.job: AsyncResult | None = None
-        self.asked: tuple[PositionKey, int]     # position and depth of the job
+        self.pool: Pool = multiprocessing.Pool(EVALUATORS)
+        self.jobs: list[AsyncResult] = []   # one for each move of the position asked about
+        self.asked: tuple[PositionKey, int]     # that position and the depth
         self.filed: Stored
         self.board: tuple[PositionKey, int] | None = None   # the board and depth setting
+        self.stale: float = 0.0     # when the running search went out of date
 
     def update(self, game: Game, wanted: bool) -> bool:
         # Collect and start work. True if there are new numbers.
         new: bool = False
-        # A deep search can take very long, so stop it once it is out of date.
         board: tuple[PositionKey, int] = (position_key(game), ai_depth)
         if board != self.board:
             self.board = board
-            if self.job and not self.job.ready():
-                self.close()
-                self.pool, self.job = multiprocessing.Pool(1), None
-        if self.job and self.job.ready():
+            if self.jobs:
+                self.stale = time.monotonic()
+        if self.jobs and all(job.ready() for job in self.jobs):
+            # all moves at once, so the bar never compares different depths
             key, reached = self.asked
-            for move, value in self.job.get():
-                estimates[self.filed.key, self.filed.code(move)] = value
-                new = True
+            for job in self.jobs:
+                for move, value in job.get():
+                    estimates[self.filed.key, self.filed.code(move)] = value
+                    new = True
             estimated[key] = reached
-            self.job = None
-        if not self.job and wanted:
+            self.jobs, self.stale = [], 0.0
+        if self.stale and time.monotonic() - self.stale > GRACE:
+            # restarting is slow and loses the tables, so only for a long search
+            self.close()
+            self.pool, self.jobs, self.stale = multiprocessing.Pool(EVALUATORS), [], 0.0
+        if not self.jobs and wanted:
             # Shallow first: 4, 6, 8... up to the depth setting, rounded up to even.
             top: int = ai_depth + ai_depth % 2
             here: Game = copy.deepcopy(game)
@@ -1703,7 +1721,8 @@ class Evaluator:
                     # one less after an odd number of moves, so that every search stops
                     # with the same player to move. Otherwise the numbers swing.
                     depth: int = target - len(here.history) % 2
-                    self.job = self.pool.apply_async(evaluate_moves, (here, unique_moves(here), depth))
+                    self.jobs = [self.pool.apply_async(evaluate_moves, (here, [move], depth))
+                                 for move in unique_moves(here)]
                     break
                 if not here.history:
                     break
@@ -1856,7 +1875,7 @@ def main() -> None:
             pygame.display.flip()
             bar_at = 0.0
         # sleep until something happens, but keep checking on a running search
-        busy: bool = bool(solver.jobs or opponent.job or held or evaluator.job)
+        busy: bool = bool(solver.jobs or opponent.job or held or evaluator.jobs)
         if busy:
             event: pygame.event.Event = pygame.event.wait(50)
         elif saving and unsaved:        # wake up in time for the next save
