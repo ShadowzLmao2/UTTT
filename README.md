@@ -78,11 +78,11 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | Page Up / Page Down | Scroll the Moves list |
 | Ctrl+Z | Undo |
 | R | Restart |
-| Space | Auto move: a winning move if one is found, or a drawing move if a draw is best. Otherwise a move not known to lose, if there is one |
+| Space | Auto move: the move with the best evaluation. A proven draw is only taken if no move that could still win is rated as high (ties are picked at random) |
 | L | Load a position from its code |
 | Ctrl+V | Load a copied position code straight away |
 | I | Choose what the AI plays: O, then X, then both, then off |
-| + / - | Change how many moves ahead the AI looks (1 to 20; starts at 10, and each 2 more is about 10 times slower) |
+| + / - | Change how many moves ahead the AI and the evaluations look (1 to 20; starts at 14, and each 2 more is about 10 times slower) |
 | H | Hints on or off |
 | T | Top left on or off |
 | A | Auto draw on or off |
@@ -90,14 +90,16 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | C | Color blind mode |
 | M | Print the moves so far as `board-square` pairs |
 | P | Print the position code |
+| W | Switch between the normal and small (720p) window |
+| Page Up / Page Down | Page through the move history |
 | F11 | Fullscreen |
-| Esc | Open or close the settings screen |
+| Esc | Open or close the settings screen (clicking outside it also closes it) |
 
 The buttons on the right are for playing. The settings screen (Esc) has the computer player, game and display options, printing, and Quit. Every key above works without opening it.
 
 ### Evaluations
 
-A move the solver has no answer for yet shows an evaluation from -1 to 1 for the player making it: above 0 is good, below 0 is bad. It comes from looking up to 10 moves ahead. Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0.
+A move the solver has no answer for yet shows an evaluation from -1 to 1: above 0 is good for X, below 0 is good for O. It comes from looking ahead as far as the depth setting (14 to start with; evaluations round odd numbers up). Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0.
 
 ### Top left
 
@@ -105,7 +107,7 @@ With top left on, only one of each set of rotated or mirrored moves is highlight
 
 ### Playing against the AI
 
-- The AI looks `AI_DEPTH` moves ahead (10 to start with, set at the top of `gui.py`).
+- The AI looks `AI_DEPTH` moves ahead (14 to start with, set at the top of `gui.py`).
 - Once 30 or fewer squares are open, it solves exactly if it can within 5 seconds.
 - Undo goes back to your own turn.
 - When the AI plays both sides, undoing or clicking the history switches it off.
@@ -121,7 +123,7 @@ The GUI remembers solved results while it is open. Rotated and mirrored position
 
 ### On your device
 
-Set `save_evaluations = True` in `config.py`. Results are written about once a minute and when you close the window.
+Saving is on by default (`save_evaluations` in `config.py`). Proven results, and the estimates (in `estimates.pkl.gz`), are written about once a minute and when you close the window.
 
 ### On GitHub
 

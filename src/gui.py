@@ -31,6 +31,8 @@ from functools import lru_cache
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame
 import cloud
+import solve_game
+from parallel import DEFAULT_CORES
 from analyze import from_moves
 from config import auto_draw as AUTO_DRAW, stop_at_win as STOP_AT_WIN, save_evaluations as SAVE_EVALUATIONS, github_evaluations as REPOSITORY
 from config import ai_openings as OPENINGS
@@ -42,9 +44,9 @@ from multiprocessing.pool import AsyncResult, Pool
 from game import Move
 from solve_game import PositionKey
 
-# How many moves the computer player looks ahead (I turns it on). Each player's turn
-# counts as one. 10 takes about half a second a move; each 2 more is about 10 times slower.
-AI_DEPTH: int = 10
+# How many moves ahead the computer player (I turns it on) and the evaluations look.
+# Each player's turn counts as one. 10 takes about half a second a move; each 2 more is about 10 times slower.
+AI_DEPTH: int = 14
 # + and - change it while playing, between 1 and this.
 MAX_AI_DEPTH: int = 20
 
@@ -69,6 +71,12 @@ SIDE: int = 220  # width of the result panel
 WIDTH: int
 HEIGHT: int
 WIDTH, HEIGHT = 634 + SIDE * 2, 729  # starting window size; everything scales from this
+# The compact layout puts both move lists under the buttons, so it needs less room.
+# It is used when the window is too small for the wide one (a 720p screen, say).
+COMPACT_WIDTH: int = 828
+COMPACT_HEIGHT: int = 646
+COMPACT_BELOW: float = 0.95    # the wide layout's scale at which to switch
+compact: bool = False          # set by fit()
 SMOOTH: int = 2  # the board is drawn this much larger, then shrunk, which smooths its edges
 # (background, text, grid lines), by dark mode
 THEMES: dict[bool, Palette] = {False: ((254, 253, 251), (55, 58, 72), (200, 194, 186)),
@@ -87,12 +95,29 @@ COLORS: dict[tuple[bool, bool], Palette] = {(False, False): (WARN, (56, 142, 142
 
 def fit(width: int, height: int) -> None:
     # Size the layout for a window, keeping it centred.
-    global SCALE, CELL, GAP, BOARD, LEFT, TOP
+    global SCALE, CELL, GAP, BOARD, LEFT, TOP, compact
     SCALE = min(width / WIDTH, height / HEIGHT)
+    compact = SCALE < COMPACT_BELOW
+    if compact:
+        SCALE = min(width / COMPACT_WIDTH, height / COMPACT_HEIGHT)
     CELL, GAP = px(62), px(14)     # never 0, even in a tiny window
     BOARD = CELL * 3
-    LEFT = (width - BOARD * 3 - GAP * 2) // 2
-    TOP = (height - BOARD * 3 - GAP * 2 - px(80)) // 2 + px(80)  # 80: title and AI progress
+    title: int = px(52 if compact else 80)     # room for the title and AI progress
+    side: int = px(226) if compact else 0      # the panel beside the board
+    LEFT = (width - BOARD * 3 - GAP * 2 - side) // 2
+    TOP = (height - BOARD * 3 - GAP * 2 - title) // 2 + title
+
+
+def window_size(small: bool) -> tuple[int, int]:
+    # The size to open the window at, shrunk if the screen can't hold all of it.
+    screen_width: int
+    screen_height: int
+    screen_width, screen_height = pygame.display.get_desktop_sizes()[0]
+    room: tuple[int, int] = (screen_width - 40, screen_height - 80)   # title bar, taskbar
+    if not small and WIDTH <= room[0] and HEIGHT <= room[1]:
+        return WIDTH, HEIGHT
+    shrink: float = min(1.0, room[0] / COMPACT_WIDTH, room[1] / COMPACT_HEIGHT)
+    return int(COMPACT_WIDTH * shrink), int(COMPACT_HEIGHT * shrink)
 
 
 # Convert a size measured in the starting window to the current window.
@@ -191,13 +216,16 @@ def move_cursor(game: Game, at: Move | None, key: int) -> Move:
     return row // 3 * 3 + col // 3, row % 3 * 3 + col % 3
 
 
+board_picture: tuple[tuple, pygame.Surface] | None = None    # what it shows, and the picture
+
+
 def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = True, hints: bool = True) -> None:
     global PAPER, INK, FAINT, SCALE, CELL, GAP, BOARD, LEFT, TOP
     PAPER, INK, FAINT = THEMES[dark]
     colors: Palette = COLORS[blind, dark]
     results: Results = view_results(game)
     moves: list[Move] = view_moves(game)
-    value: int | None = verdict(results, moves)
+    value: int | None = position_value(game)
     # outline every winning move, or every drawing one once a draw is the best there is
     best: list[Move] = []
     if value is not None and value >= 0:
@@ -208,15 +236,24 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
     height: int
     width, height = screen.get_size()
     fit(width, height)
-    canvas: pygame.Surface = pygame.Surface((width * SMOOTH, height * SMOOTH), 0, 32)
-    SCALE *= SMOOTH
-    CELL *= SMOOTH
-    GAP *= SMOOTH
-    BOARD *= SMOOTH
-    LEFT *= SMOOTH
-    TOP *= SMOOTH
-    draw_boards(canvas, game, colors, blind, best if hints else [])
-    screen.blit(pygame.transform.smoothscale(canvas, (width, height)), (0, 0))
+    # Smoothing the boards is the slow part of a redraw, so keep the last picture of
+    # them: scrolling a list, for one, does not change it.
+    global board_picture
+    shown: list[Move] = best if hints else []
+    looks: tuple = (width, height, colors, PAPER, blind, tuple(shown), tuple(view_moves(game)),
+                    tuple(game.marks[0]), tuple(game.marks[1]), tuple(game.won), game.closed,
+                    game.target, game.over)
+    if board_picture is None or board_picture[0] != looks:
+        canvas: pygame.Surface = pygame.Surface((width * SMOOTH, height * SMOOTH), 0, 32)
+        SCALE *= SMOOTH
+        CELL *= SMOOTH
+        GAP *= SMOOTH
+        BOARD *= SMOOTH
+        LEFT *= SMOOTH
+        TOP *= SMOOTH
+        draw_boards(canvas, game, colors, blind, shown)
+        board_picture = looks, pygame.transform.smoothscale(canvas, (width, height))
+    screen.blit(board_picture[1], (0, 0))
     fit(width, height)      # back to window sizes, for the text and for clicks
     if cursor is not None:      # the square chosen with the arrow keys
         pygame.draw.rect(screen, colors[game.player], cell_rect(*cursor).inflate(px(2), px(2)),
@@ -231,7 +268,7 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
                 guess: float | None = estimate_of(game, move)
                 if guess is None:
                     continue
-                mark = number(guess)
+                mark = number(for_x(guess, game.player))
             else:
                 mark = "Loss" if known == -1 else LABELS[known][0]
             if known == -1 and value != -1:     # there is something better to play
@@ -255,11 +292,29 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
     if value is not None and not game.over:  # how the game ends with perfect play
         text += {1: " (winning)", 0: " (draw)", -1: " (losing)"}[value]
     middle: int = LEFT + (BOARD * 3 + GAP * 2) // 2  # centre of the big board
-    label: pygame.Surface = get_font(px(34)).render(text, True, color)
-    screen.blit(label, label.get_rect(center=(middle, TOP - px(60))))
-    draw_moves(screen, game, colors, hints)
+    label: pygame.Surface = get_font(px(26 if compact else 34)).render(text, True, color)
+    screen.blit(label, label.get_rect(center=(middle, TOP - px(30 if compact else 60))))
+    sync_record(game)
+    page_spots.clear()
+    list_areas.clear()
+    history_spots.clear()
     draw_panel(screen, game, colors, hints)
-    draw_history(screen, game, colors, hints)
+    if compact:     # one list at a time, chosen by the two tabs
+        for i, (tab, title) in enumerate((("moves", f"Moves for {'XO'[game.player]}"), ("history", "History"))):
+            spot: pygame.Rect = pygame.Rect(panel_left() + i * px(109), side_top() + px(210), px(105), px(28))
+            draw_button(screen, spot, title, selected=list_tab == tab)
+            page_spots.append((spot, tab, 0))
+        area: pygame.Rect = pygame.Rect(panel_left(), side_top() + px(246), px(214), 0)
+        area.h = max(1, height - px(8) - area.y)
+        if list_tab == "moves":
+            draw_moves(screen, game, colors, hints, area)
+        else:
+            draw_history(screen, game, colors, hints, area)
+    else:
+        draw_moves(screen, game, colors, hints,
+                   pygame.Rect(px(12), side_top(), LEFT - px(24), height - px(8) - side_top()))
+        draw_history(screen, game, colors, hints,
+                     pygame.Rect(panel_left(), side_top() + px(232), px(214), height - px(240) - side_top()))
     if settings_open:
         draw_settings(screen, game, blind, dark, hints)
     if entry is not None:
@@ -358,9 +413,13 @@ def panel_left() -> int:     # where the right-hand panel starts
     return LEFT + BOARD * 3 + GAP * 2 + px(16)
 
 
+def side_top() -> int:     # where the columns beside the board start, level with the title
+    return TOP - px(46 if compact else 68)
+
+
 def panel_button(row: int, column: int) -> pygame.Rect:
     # Screen area of one of the buttons on the right, two to a row.
-    return pygame.Rect(panel_left() + column * px(109), TOP + px(110 + row * 38), px(105), px(32))
+    return pygame.Rect(panel_left() + column * px(109), side_top() + px((92 if compact else 110) + row * 38), px(105), px(32))
 
 
 def turn_button() -> pygame.Rect:
@@ -416,17 +475,61 @@ def remember(game: Game) -> None:
             stored(here)[move] = -value
 
 
+def carry(game: Game) -> None:
+    # Pass what is known forward along the moves played, so that solved lines stay
+    # solved: after a winning move every reply loses, and after a drawing one no
+    # reply wins. The opposite of remember().
+    line: list[tuple[Game, Move]] = []
+    here: Game = copy.deepcopy(game)
+    while here.history:
+        here, move = last_move(here)
+        line.append((here, move))
+    positions: list[Game] = [before for before, _ in line[::-1]] + [game]
+    for (before, move), after in zip(line[::-1], positions[1:]):
+        value: int | None = stored(before).get(move)
+        if value is None or value == -1 or after.over:
+            continue        # after a losing move, which reply wins is still to be found
+        results: Stored = stored(after)
+        for reply in unique_moves(after):
+            if value == 1:
+                results[reply] = -1
+            elif results.get(reply) is None:
+                no_win.add((results.key, results.code(reply)))
+
+
+def position_value(game: Game) -> int | None:
+    # As verdict(), also using the result of the move that led here: if it lost,
+    # there is a win here even before the solver has found which move it is.
+    value: int | None = verdict(view_results(game), view_moves(game))
+    if value is None and game.history and not game.over:
+        before, move = last_move(game)
+        made: int | None = stored(before).get(move)
+        value = None if made is None else -made
+    return value
+
+
 def pick_move(game: Game) -> Move:
-    # The move for the space bar: a winning one if found, or a drawing one if a draw
-    # is the best there is. Otherwise one not known to lose, or any move if all do.
+    # The move for the space bar: the one with the best evaluation. A proven draw is
+    # only taken if no move that could still win is rated as high, or higher. Moves
+    # with no evaluation yet come after it. Ties are random.
     results: Results = view_results(game)
+    filed: Stored = stored(game)
+
+    def rank(move: Move) -> tuple[float, int]:
+        score: float | None = move_score(game, move)
+        known: int | None = results.get(move)
+        if score is None:
+            return 0.0, 0
+        if known is not None:
+            return score, 2 if known == 1 else 1
+        return round(score, 2), 0 if (filed.key, filed.code(move)) in no_win else 2
+
     moves: list[Move] = view_moves(game)
-    value: int | None = verdict(results, moves)
-    if value is not None and value >= 0:
-        moves = [m for m in moves if results.get(m) == value]
-    else:       # unknown and unsolved moves beat known losses
-        moves = [m for m in moves if results.get(m) != -1] or moves
-    return random.choice(moves)
+    if position_value(game) == 1:   # there is a win here, so skip moves known not to be it
+        moves = [m for m in moves if results.get(m) not in (0, -1)
+                 and (filed.key, filed.code(m)) not in no_win] or moves
+    best: tuple[float, int] = max(map(rank, moves))
+    return random.choice([m for m in moves if rank(m) == best])
 
 
 def shown_moves(results: Results, moves: list[Move]) -> list[Move]:
@@ -451,8 +554,24 @@ def outcome(game: Game) -> tuple[int | None, list[str]]:
     return (game.player if result == 1 else 1 - game.player), []
 
 
-def draw_moves(screen: pygame.Surface, game: Game, colors: Palette, hints: bool) -> None:
-    # Left-hand panel: the moves, best first, as many as fit in the window.
+def draw_pager(screen: pygame.Surface, name: str, area: pygame.Rect, first: int, rows: int, total: int) -> None:
+    # The buttons and position under a list that does not fit in `area`.
+    if total <= rows:
+        return
+    for text, x, step in (("<", area.x, -rows), (">", area.x + min(area.w, px(214)) - px(40), rows)):
+        spot: pygame.Rect = pygame.Rect(x, area.bottom - px(28), px(40), px(27))
+        usable: bool = first > 0 if step < 0 else first + rows < total
+        draw_button(screen, spot, text, enabled=usable)
+        if usable:
+            page_spots.append((spot, name, step))
+    label: pygame.Surface = get_font(px(20)).render(
+        f"{first + 1}-{min(first + rows, total)} of {total}", True, INK)
+    screen.blit(label, label.get_rect(center=(area.x + min(area.w, px(214)) // 2, area.bottom - px(15))))
+
+
+def draw_moves(screen: pygame.Surface, game: Game, colors: Palette, hints: bool, area: pygame.Rect) -> None:
+    # The moves, best first, a page at a time.
+    global moves_scroll, moves_seen
     moves: list[Move] = view_moves(game)
     if not moves or game.over:
         return
@@ -479,52 +598,26 @@ def draw_moves(screen: pygame.Surface, game: Game, colors: Palette, hints: bool)
         if value is not None:
             return LABELS[value]
         guess: float | None = guesses[move]
-        return "..." if guess is None else number(guess)
+        return "..." if guess is None else number(for_x(guess, game.player))
 
-    left: int = px(12)
-    width: int = LEFT - px(24)          # all the space beside the board
-    top: int = TOP + px(40)
-    screen.blit(get_font(px(30)).render(f"Moves for {'XO'[game.player]}", True, INK), (left, TOP))
-
-    # As few columns as hold every move: full names in one, short names in 2 or 3.
-    bottom: int = screen.get_height() - px(8)
+    top: int = area.y
+    if not compact:     # the compact layout has this on its tab
+        screen.blit(get_font(px(30)).render(f"Moves for {'XO'[game.player]}", True, INK), (area.x, top))
+        top += px(40)
     row_height: int = px(26)
-    rows: int = max(1, (bottom - top) // row_height - 1)
-    columns: int = 1 if len(moves) <= rows else 2 if len(moves) <= rows * 2 else 3
-    if columns == 3:
-        row_height = px(21)
-        rows = max(1, (bottom - top) // row_height - 1)
-    screen.blit(get_font(px(20)).render("Board, Square" if columns == 1 else "Board-Square", True, INK),
-                (left, top))
-    top += row_height
-    room: int = rows * columns
-    if len(moves) > room:       # tiny window: keep the last row for a count of the rest
-        room = max(0, room - columns)
-        more = get_font(px(20)).render(f"+{len(moves) - room} more", True, INK)
-        screen.blit(more, (left, top + (rows - 1) * row_height))
-
-    names: list[str] = [f"Board {b + 1}, Sq {c + 1}" if columns == 1 else f"{b + 1}-{c + 1}"
-                        for b, c in moves]
-    # the largest text at which a name and its answer fit side by side in a column
-    space: int = width // columns - px(8)       # the gap to the next column
-    size: int = px(22 if columns < 3 else 20)
-    while size > 8:
-        font: pygame.font.Font = get_font(size)
-        name_width: int = max(font.size(name)[0] for name in names)
-        if name_width + px(6) + max(font.size(text)[0] for text in ("No Win", "+0.00", "Draw")) <= space:
-            break
-        size -= 1
-    font = get_font(size)
-    name_width = max(font.size(name)[0] for name in names)
-
-    for i, move in enumerate(moves[:room]):
-        column, row = divmod(i, rows)       # fill each column top to bottom
-        x: int = left + column * (width // columns)
-        y: int = top + row * row_height
+    rows: int = max(1, (area.bottom - top - px(32)) // row_height)     # 32: the pager
+    if position_key(game) != moves_seen:    # a new position starts at its best moves
+        moves_seen, moves_scroll = position_key(game), 0
+    moves_scroll = min(max(moves_scroll, 0), max(0, len(moves) - rows))
+    list_areas["moves"] = area
+    font: pygame.font.Font = get_font(px(22))
+    for i, move in enumerate(moves[moves_scroll:moves_scroll + rows]):
         value: int | None = results.get(move)
         color: Color = WARN if value == -1 else colors[game.player] if value == 1 else INK
-        screen.blit(font.render(names[i], True, INK), (x, y))
-        screen.blit(font.render(answer(move), True, color), (x + name_width + px(6), y))
+        y: int = top + i * row_height
+        screen.blit(font.render(f"Board {move[0] + 1}, Sq {move[1] + 1}", True, INK), (area.x, y))
+        screen.blit(font.render(answer(move), True, color), (area.x + px(130), y))
+    draw_pager(screen, "moves", area, moves_scroll, rows, len(moves))
 
 
 def move_history(game: Game) -> list[tuple[int, str, int | None, float | None]]:
@@ -550,6 +643,22 @@ def move_history(game: Game) -> list[tuple[int, str, int | None, float | None]]:
 
 history_back: int = 0   # rows scrolled up from the newest turns
 history_seen: tuple[int, int] = (0, 0)    # moves in the record and on the board when last drawn
+history_rows: int = 1    # turns on one page
+moves_scroll: int = 0    # moves scrolled past in the list of moves
+moves_seen: object = None    # the position that list was last drawn for
+list_tab: str = "moves"    # the list the compact layout shows
+# each list's screen area, for the scroll wheel, and its buttons: (area, list, rows to move)
+list_areas: dict[str, pygame.Rect] = {}
+page_spots: list[tuple[pygame.Rect, str, int]] = []
+
+
+def scroll_list(name: str, rows: int) -> None:
+    # Move down a list by `rows`, or up if negative.
+    global moves_scroll, history_back
+    if name == "moves":
+        moves_scroll += rows
+    else:       # this one is counted back from the newest turn
+        history_back -= rows
 # where each move was drawn, and how many moves clicking it keeps
 history_spots: list[tuple[pygame.Rect, int]] = []
 
@@ -622,38 +731,38 @@ def opening_move(game: Game, openings: list[list[Move]]) -> Move | None:
     return None
 
 
-def draw_history(screen: pygame.Surface, game: Game, colors: Palette, hints: bool) -> None:
-    # Right-hand panel, under the buttons: one row per turn with a button for X's
+def draw_history(screen: pygame.Surface, game: Game, colors: Palette, hints: bool, area: pygame.Rect) -> None:
+    # One row per turn with a button for X's
     # move and one for O's, each with its result or evaluation.
-    global history_back, history_seen
-    sync_record(game)
+    global history_back, history_seen, history_rows
     full: Game = copy.deepcopy(game)
     go_to(full, len(record))
     moves: list[tuple[int, str, int | None, float | None]] = move_history(full)
     current: int = len(game.history)
-    left: int = panel_left()
-    top: int = TOP + px(232)
+    left: int = area.x
+    top: int = area.y
+    title: int = 0 if compact else px(30)     # the compact layout has a tab instead
     row_height: int = px(30)
-    rows: int = max(1, (screen.get_height() - px(8) - top - px(30)) // row_height)
+    rows: int = max(1, (area.h - title - px(32)) // row_height)     # 32: the pager
+    history_rows = rows
+    list_areas["history"] = area
     turns: int = (len(moves) + 1) // 2
     last: int = max(0, turns - rows)        # the first row shown when at the end
     if (len(moves), current) != history_seen:   # a move was made, taken back or clicked
+        # stay where the list was, moving only as far as needed to show the latest move
+        shown: int = max(0, (history_seen[0] + 1) // 2 - rows) - history_back
         history_seen = len(moves), current
         row: int = max(0, (current - 1) // 2)
-        start: int = min(last, max(0, row - rows + 1))     # keeps the latest move in view
-        history_back = last - start
+        history_back = last - min(last, max(row - rows + 1, min(shown, row)))
     history_back = min(max(history_back, 0), last)
     start = last - history_back
 
-    screen.blit(get_font(px(30)).render("Moves", True, INK), (left, top))
-    if last:
-        count: pygame.Surface = get_font(px(20)).render(
-            f"{start + 1}-{min(start + rows, turns)} of {turns}", True, INK)
-        screen.blit(count, count.get_rect(topright=(left + px(214), top + px(6))))
+    if not compact:
+        screen.blit(get_font(px(30)).render("Moves", True, INK), (left, top))
+    draw_pager(screen, "history", area, start, rows, turns)
 
-    history_spots.clear()
     for turn_index in range(start, min(start + rows, turns)):
-        y: int = top + px(30) + (turn_index - start) * row_height
+        y: int = top + title + (turn_index - start) * row_height
         label: pygame.Surface = get_font(px(20)).render(f"{turn_index + 1}.", True, INK)
         screen.blit(label, label.get_rect(midright=(left + px(24), y + px(13))))
         for i in range(2):
@@ -672,7 +781,7 @@ def draw_history(screen: pygame.Surface, game: Game, colors: Palette, hints: boo
                                  (spot.x + px(7) + name.get_width(), spot.bottom - px(6)), px(2))
             if not hints or (value is None and guess is None):
                 continue
-            answer: str = LABELS[value][0] if value is not None else number(guess or 0.0)
+            answer: str = LABELS[value][0] if value is not None else number(for_x(guess or 0.0, player))
             color: Color = FAINT if later else WARN if value == -1 else INK
             note: pygame.Surface = get_font(px(18)).render(answer, True, color)
             screen.blit(note, note.get_rect(midright=(spot.right - px(6), spot.centery)))
@@ -680,6 +789,7 @@ def draw_history(screen: pygame.Surface, game: Game, colors: Palette, hints: boo
 
 settings_open: bool = False     # the settings screen, opened and closed with Esc
 QUIT_BUTTON: int = -1           # the "key" of the button that closes the program
+settings_box: pygame.Rect = pygame.Rect(0, 0, 0, 0)     # where the settings screen was drawn
 # where each button was drawn, its key, and the modifier keys it stands for
 button_spots: list[tuple[pygame.Rect, int, int]] = []
 
@@ -706,19 +816,39 @@ def draw_button(screen: pygame.Surface, spot: pygame.Rect, text: str = "", selec
         screen.blit(label, label.get_rect(center=(spot.centerx, spot.centery - px(1))))
 
 
+def move_score(game: Game, move: Move) -> float | None:
+    # How good a move is for the player making it, from -1 to 1: the proven result
+    # if there is one, else the estimate.
+    known: int | None = view_results(game).get(move)
+    if known is not None:
+        return float(known)
+    guess: float | None = estimate_of(game, move)
+    filed: Stored = stored(game)
+    if guess is not None and (filed.key, filed.code(move)) in no_win:
+        return min(guess, 0.0)
+    return guess
+
+
 def evaluation(game: Game) -> float | None:
     # The best of the legal moves for the player to move, from -1 to 1, using what
     # the solver has proved where it has.
-    results: Results = view_results(game)
-    filed: Stored = stored(game)
-    values: list[float] = []
-    for move in view_moves(game):
-        known: int | None = results.get(move)
-        guess: float | None = estimate_of(game, move)
-        if known is not None:
-            values.append(float(known))
-        elif guess is not None:
-            values.append(min(guess, 0.0) if (filed.key, filed.code(move)) in no_win else guess)
+    # Until this position has been searched as far as the one before it, keep
+    # showing what that deeper search said about the move that was played.
+    proven: int | None = position_value(game)
+    if proven is not None:
+        return float(proven)
+    if game.history:
+        before: Game = copy.deepcopy(game)
+        before.undo()
+        if estimated.get(position_key(game), 0) < estimated.get(position_key(before), 0):
+            board: int = game.history[-1][0]
+            cell: int = (game.marks[before.player][board] ^ before.marks[before.player][board]).bit_length() - 1
+            played: Move = min((t[board], t[cell]) for t in SYMMETRIES if mirrors(before, t))
+            guess: float | None = estimate_of(before, played)
+            if guess is not None:
+                return -guess
+    values: list[float] = [value for move in view_moves(game)
+                           if (value := move_score(game, move)) is not None]
     return max(values) if values else None
 
 
@@ -740,27 +870,37 @@ def draw_gear(screen: pygame.Surface, centre: tuple[int, int], radius: int, colo
 # Right-hand panel: the result or evaluation, and the buttons for playing.
 def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool) -> None:
     x: int = panel_left()
+    top: int = side_top()
     winner: int | None
     winner, _ = outcome(game)
     if winner is not None:      # a box in the winner's colour, or dark for a draw
-        screen.blit(get_font(px(30)).render("Result", True, INK), (x, TOP))
-        box: pygame.Rect = pygame.Rect(x, TOP + px(38), px(214), px(58))
+        screen.blit(get_font(px(30)).render("Result", True, INK), (x, top))
+        box: pygame.Rect = pygame.Rect(x, top + px(38), px(214), px(58))
         pygame.draw.rect(screen, INK if winner == -1 else colors[winner], box, border_radius=px(10))
         text: str = "Draw" if winner == -1 else f"{'XO'[winner]} wins"
         label: pygame.Surface = get_font(px(36)).render(text, True, PAPER)
         screen.blit(label, label.get_rect(center=box.center))
     else:
-        screen.blit(get_font(px(30)).render("Evaluation", True, INK), (x, TOP))
+        screen.blit(get_font(px(30)).render("Evaluation", True, INK), (x, top))
         best: float | None = evaluation(game) if hints else None
-        text = "Off" if not hints else "..." if best is None else f"{number(best)} for {'XO'[game.player]}"
-        screen.blit(get_font(px(30)).render(text, True, colors[game.player]), (x, TOP + px(34)))
-        # a bar from -1 to 1, filled from the middle
-        bar: pygame.Rect = pygame.Rect(x, TOP + px(74), px(214), px(12))
-        pygame.draw.rect(screen, FAINT, bar, px(1), border_radius=px(5))
+        # O on the left, X on the right: the bar fills from the middle towards the
+        # player who is ahead, by the number above it
+        lead: float = 0.0       # from -1 (O is winning) to 1 (X is winning)
         if best is not None:
-            end: int = bar.centerx + round(best * bar.w / 2)
-            pygame.draw.rect(screen, colors[game.player] if best >= 0 else WARN,
-                             (min(bar.centerx, end), bar.y + px(2), abs(end - bar.centerx), bar.h - px(4)))
+            lead = best if game.player == 0 else -best
+        ahead: Color = INK if round(lead, 2) == 0 else colors[0 if lead > 0 else 1]
+        text = "Off" if not hints else "..." if best is None else number(lead)
+        label = get_font(px(30)).render(text, True, ahead)
+        screen.blit(label, label.get_rect(center=(x + px(107), top + px(48))))
+        bar: pygame.Rect = pygame.Rect(x + px(24), top + px(72), px(166), px(12))
+        for player, across in ((1, x + px(8)), (0, x + px(206))):
+            mark: pygame.Surface = get_font(px(30)).render("XO"[player], True, colors[player])
+            screen.blit(mark, mark.get_rect(center=(across, bar.centery)))
+        pygame.draw.rect(screen, FAINT, bar, px(1), border_radius=px(5))
+        end: int = bar.centerx + round(lead * bar.w / 2)
+        if end != bar.centerx:
+            pygame.draw.rect(screen, ahead, (min(bar.centerx, end), bar.y + px(2),
+                                             abs(end - bar.centerx), bar.h - px(4)))
         pygame.draw.line(screen, INK, (bar.centerx, bar.y - px(2)), (bar.centerx, bar.bottom + px(1)), px(2))
 
     button_spots.clear()
@@ -786,10 +926,13 @@ def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool)
 
 def draw_settings(screen: pygame.Surface, game: Game, blind: bool, dark: bool, hints: bool) -> None:
     # The settings screen, over the board. Every key shown also works when it is closed.
+    global settings_box
     button_spots.clear()
     size: int = BOARD * 3 + GAP * 2
-    box: pygame.Rect = pygame.Rect(0, 0, px(440), px(584))
+    box: pygame.Rect = pygame.Rect(0, 0, px(440), px(615))
     box.center = (LEFT + size // 2, TOP + size // 2)
+    box.clamp_ip(screen.get_rect())
+    settings_box = box
     pygame.draw.rect(screen, PAPER, box, border_radius=px(14))
     pygame.draw.rect(screen, INK, box, px(3), border_radius=px(14))
     title: pygame.Surface = get_font(px(34)).render("Settings", True, INK)
@@ -812,11 +955,14 @@ def draw_settings(screen: pygame.Surface, game: Game, blind: bool, dark: bool, h
         # The name on the left, and its key in a column shared by every row.
         text: pygame.Surface = get_font(px(22)).render(name, True, INK)
         screen.blit(text, text.get_rect(midleft=(left, y + px(13))))
-        if shortcut:
-            cap: pygame.Rect = pygame.Rect(box.x + px(212), y + px(2), px(58), px(23))
-            pygame.draw.rect(screen, FAINT, cap, px(1), border_radius=px(5))
-            keys: pygame.Surface = get_font(px(20)).render(shortcut, True, INK)
-            screen.blit(keys, keys.get_rect(center=cap.center))
+        if shortcut:    # keys separated by a space each get a box of their own
+            parts: list[str] = shortcut.split()
+            wide: int = (px(58) - px(4) * (len(parts) - 1)) // len(parts)
+            for i, part in enumerate(parts):
+                cap: pygame.Rect = pygame.Rect(box.x + px(212) + i * (wide + px(4)), y + px(2), wide, px(23))
+                pygame.draw.rect(screen, FAINT, cap, px(1), border_radius=px(5))
+                keys: pygame.Surface = get_font(px(20)).render(part, True, INK)
+                screen.blit(keys, keys.get_rect(center=cap.center))
 
     def row(name: str, shortcut: str, key: int, state: str, on: bool = False) -> None:
         nonlocal y
@@ -830,7 +976,7 @@ def draw_settings(screen: pygame.Surface, game: Game, blind: bool, dark: bool, h
     heading("AI")
     row("AI Plays", "I", pygame.K_i, "Off" if ai_side is None else ("X", "O", "Both")[ai_side],
         ai_side is not None)
-    label("AI Depth", "+ / -")
+    label("Depth", "- +")
     add("-", pygame.K_MINUS, pygame.Rect(box.right - px(134), y, px(32), px(27)))
     add("+", pygame.K_EQUALS, pygame.Rect(box.right - px(56), y, px(32), px(27)))
     depth: pygame.Surface = get_font(px(22)).render(str(ai_depth), True, INK)
@@ -845,6 +991,7 @@ def draw_settings(screen: pygame.Surface, game: Game, blind: bool, dark: bool, h
     heading("Display")
     switch("Dark Mode", "D", pygame.K_d, dark)
     switch("Color Blind", "C", pygame.K_c, blind)
+    switch("Small Window", "W", pygame.K_w, compact)
     switch("Fullscreen", "F11", pygame.K_F11, bool(screen.get_flags() & pygame.FULLSCREEN))
 
     heading("Print to Terminal")
@@ -1024,6 +1171,8 @@ FULL_SPEED_MOVES: int = 36  # the solver is throttled until this many moves are 
 
 SAVE_FILE: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evaluations_new.bin.gz")
 OLD_FILE: str = os.path.join(os.path.dirname(SAVE_FILE), "evaluations_top_left.pkl.gz")
+ESTIMATES_FILE: str = os.path.join(os.path.dirname(SAVE_FILE), "estimates.pkl.gz")
+ESTIMATES_VERSION: int = 1      # raise it when the way of estimating changes
 SAVE_SECONDS: float = 60    # how often new results are written while the window is open
 on_github: dict[int, bytearray] = {}    # what was downloaded, so it isn't saved again
 
@@ -1068,6 +1217,31 @@ def save_evaluations() -> bool:
         print(f"Could not save the evaluations: {error}")
         return False
     return True
+
+
+def load_estimates() -> None:
+    # The evaluations of earlier runs. A file that can't be used is ignored: they
+    # are only guesses, and get worked out again.
+    try:
+        with gzip.open(ESTIMATES_FILE, "rb") as file:
+            version, values, done = pickle.load(file)
+        if version == ESTIMATES_VERSION:
+            estimates.update(values)
+            estimated.update(done)
+    except FileNotFoundError:
+        pass
+    except Exception as error:      # a damaged file can raise almost anything
+        print(f"Could not read the saved estimates: {error}")
+
+
+def save_estimates() -> None:
+    try:
+        with gzip.open(ESTIMATES_FILE + ".tmp", "wb") as file:
+            # without the C library the deeper searches are skipped, so don't file them as done
+            pickle.dump((ESTIMATES_VERSION, estimates, estimated if solve_game.fast_lookahead else {}), file)
+        os.replace(ESTIMATES_FILE + ".tmp", ESTIMATES_FILE)
+    except OSError as error:
+        print(f"Could not save the estimates: {error}")
 
 
 def upload_evaluations() -> None:
@@ -1188,8 +1362,18 @@ class Opponent:
         self.pool.join()
 
 
+# How many moves the solver works on at once, one to a core. parallel.py's default
+# is about the number of physical cores.
+SOLVER_CORES: int = DEFAULT_CORES
+
+
+def small_table(size: int) -> None:
+    # Runs as each solver process starts: they share the memory limit between them.
+    solve_game.MAX_TABLE = size
+
+
 class Solver:
-    # Solves in a second process, so the window keeps responding.
+    # Solves in other processes, so the window keeps responding.
     # It starts with the newest position. Once every move there is known, it goes
     # back one move and solves that position, and so on to the start of the game.
     # Making or taking back a move sends it to the newest position again.
@@ -1199,14 +1383,14 @@ class Solver:
     # With stop_at_win set in config.py, everything stops once a winning move is found.
 
     def __init__(self) -> None:
-        self.pool: Pool = multiprocessing.Pool(1)
+        self.pool: Pool = self.new_pool()
         self.key: PositionKey | None = None     # the position being solved
         self.newest: PositionKey | None = None  # the position on the board
         self.back: Game                         # a copy that steps back through the game
-        self.job: AsyncResult | None = None     # the move being solved
-        # its move, position, try number and question (see solve_game.reaches): 0 asks
-        # whether the reply can at least draw, and if so 1 asks whether it can win
-        self.current: tuple[Move, Game, int, int]
+        # The moves being solved. Each has its move, position, try number and question
+        # (see solve_game.reaches): 0 asks whether the reply can at least draw, and if
+        # so 1 asks whether it can win.
+        self.jobs: list[tuple[AsyncResult, tuple[Move, Game, int, int]]] = []
         self.todo: list[tuple[Move, Game, int, int]] = []
         self.throttle: bool = False
 
@@ -1219,11 +1403,11 @@ class Solver:
             self.newest, self.back = newest, copy.deepcopy(game)
             new = self.start(self.back, newest)
 
-        if self.job and self.job.ready():
-            results: Results = stored(self.back)
-            answer: bool | None = self.job.get()
-            move, after, tries, goal = self.current
-            self.job = None
+        results: Results = stored(self.back)
+        for job in [job for job in self.jobs if job[0].ready()]:
+            self.jobs.remove(job)
+            answer: bool | None = job[0].get()
+            move, after, tries, goal = job[1]
             if answer is None:          # out of time
                 if tries + 1 >= len(TRIES):
                     results[move], new = None, True
@@ -1240,28 +1424,28 @@ class Solver:
         while True:
             if STOP_AT_WIN and 1 in stored(self.back).values():       # a win: stop checking
                 self.todo = []
-                if self.job:
+                if self.jobs:
                     self.stop()
-            if self.job or self.todo or not self.back.history:
+            if self.jobs or self.todo or not self.back.history:
                 break
             self.back.undo()        # this position is done: solve the one before
             self.start(self.back, position_key(self.back))
             new = True
 
-        if not self.job and self.todo:
-            self.current = self.todo.pop(0)
-            tries, goal = self.current[2:]
+        while len(self.jobs) < SOLVER_CORES and self.todo:
+            task: tuple[Move, Game, int, int] = self.todo.pop(0)
+            tries, goal = task[2:]
             seconds: float = TRIES[tries] if tries < len(TRIES) else TRIES[-1] * 2 ** (tries - len(TRIES) + 1)
             # 81: no limit on how early the position is
-            self.job = self.pool.apply_async(reaches, (self.current[1], goal, seconds, self.throttle))
-        number: int | None = len(self.back.history) if self.job else None
+            self.jobs.append((self.pool.apply_async(reaches, (task[1], goal, seconds, self.throttle)), task))
+        number: int | None = len(self.back.history) if self.jobs else None
         if number != solving_move:
             solving_move, new = number, True
         return new
 
     def start(self, game: Game, key: PositionKey) -> bool:
         # Set up the queue for a new position. True if a move was settled at once.
-        if self.job:                # stop the old search
+        if self.jobs:               # stop the old searches
             self.stop()
         self.key, self.todo = key, []
         self.throttle = len(game.history) < FULL_SPEED_MOVES
@@ -1286,9 +1470,12 @@ class Solver:
         return new
 
     def stop(self) -> None:
-        # Abandon the running search. The only way is to replace the process.
+        # Abandon the running searches. The only way is to replace the processes.
         self.close()
-        self.pool, self.job = multiprocessing.Pool(1), None
+        self.pool, self.jobs = self.new_pool(), []
+
+    def new_pool(self) -> Pool:
+        return multiprocessing.Pool(SOLVER_CORES, small_table, (solve_game.MAX_TABLE // SOLVER_CORES,))
 
     def close(self) -> None:
         self.pool.terminate()
@@ -1299,13 +1486,18 @@ class Solver:
 # From -1 to 1 for the player making the move: 1 is a certain win, -1 a certain
 # loss, and anything between is a guess. (Stored.key, Stored.code(move)) -> value.
 estimates: dict[tuple[int, int], float] = {}
-ESTIMATE_DEPTHS: tuple[int, ...] = (4, 6, 8, 10)    # deeper ones replace shallower ones
+estimated: dict[PositionKey, int] = {}     # how deep each position has been searched
 ESTIMATE_SCALE: float = 200     # the lookahead score that shows as 0.76
 
 
 def estimate_of(game: Game, move: Move) -> float | None:
     filed: Stored = stored(game)
     return estimates.get((filed.key, filed.code(move)))
+
+
+def for_x(value: float, player: int) -> float:
+    # Turn a value for `player` into one that is positive when it is good for X.
+    return value if player == 0 else -value
 
 
 def number(guess: float) -> str:
@@ -1328,6 +1520,10 @@ def evaluate_moves(game: Game, moves: list[Move], depth: int) -> list[tuple[Move
             value = 0.0
         else:
             value = max(-0.99, min(0.99, math.tanh(score / ESTIMATE_SCALE)))
+            if kind == 1:       # proven not to lose, so never shown as bad
+                value = max(value, 0.0)
+            elif kind == -1:    # proven not to win
+                value = min(value, 0.0)
         values.append((move, value))
     return values
 
@@ -1341,27 +1537,39 @@ class Evaluator:
         self.job: AsyncResult | None = None
         self.asked: tuple[PositionKey, int]     # position and depth of the job
         self.filed: Stored
-        self.done: dict[PositionKey, int] = {}  # how many depths each position has had
+        self.board: tuple[PositionKey, int] | None = None   # the board and depth setting
 
     def update(self, game: Game, wanted: bool) -> bool:
         # Collect and start work. True if there are new numbers.
         new: bool = False
+        # A deep search can take very long, so stop it once it is out of date.
+        board: tuple[PositionKey, int] = (position_key(game), ai_depth)
+        if board != self.board:
+            self.board = board
+            if self.job and not self.job.ready():
+                self.close()
+                self.pool, self.job = multiprocessing.Pool(1), None
         if self.job and self.job.ready():
-            key, depths = self.asked
+            key, reached = self.asked
             for move, value in self.job.get():
                 estimates[self.filed.key, self.filed.code(move)] = value
                 new = True
-            self.done[key] = depths
+            estimated[key] = reached
             self.job = None
         if not self.job and wanted:
+            # Shallow first: 4, 6, 8... up to the depth setting, rounded up to even.
+            top: int = ai_depth + ai_depth % 2
             here: Game = copy.deepcopy(game)
             while True:
                 key = position_key(here)
-                had: int = self.done.get(key, 0)
-                if had < len(ESTIMATE_DEPTHS) and not here.over:
-                    self.filed, self.asked = stored(here), (key, had + 1)
-                    self.job = self.pool.apply_async(
-                        evaluate_moves, (here, unique_moves(here), ESTIMATE_DEPTHS[had]))
+                had: int = estimated.get(key, 0)
+                if had < top and not here.over:
+                    target: int = min(top, max(4, had + 2))
+                    self.filed, self.asked = stored(here), (key, target)
+                    # one less after an odd number of moves, so that every search stops
+                    # with the same player to move. Otherwise the numbers swing.
+                    depth: int = target - len(here.history) % 2
+                    self.job = self.pool.apply_async(evaluate_moves, (here, unique_moves(here), depth))
                     break
                 if not here.history:
                     break
@@ -1423,7 +1631,7 @@ def history_click(pos: tuple[int, int]) -> int | None:
 
 # Open the window and run the event loop until Quit or the window is closed.
 def main() -> None:
-    global top_left, ai_side, ai_depth, entry, history_back, cursor, settings_open
+    global top_left, ai_side, ai_depth, entry, history_back, cursor, settings_open, list_tab
     if sys.platform == "win32":  # stop Windows display scaling from blurring the window
         import ctypes
         try:    # handles screens with different scaling (Windows 8.1 and later)
@@ -1432,8 +1640,9 @@ def main() -> None:
             ctypes.windll.user32.SetProcessDPIAware()
     pygame.init()
     # Settings toggled by the keyboard, and the game itself.
-    screen: pygame.Surface = pygame.display.set_mode((WIDTH, HEIGHT), pygame.RESIZABLE)
+    screen: pygame.Surface = pygame.display.set_mode(window_size(False), pygame.RESIZABLE)
     fullscreen: bool = False
+    pygame.event.set_blocked(pygame.MOUSEMOTION)    # or every movement redraws everything
     pygame.display.set_caption("Ultimate Tic-Tac-Toe")
     game: Game = Game()
     blind: bool = False
@@ -1442,6 +1651,8 @@ def main() -> None:
     game.auto_draw = AUTO_DRAW
     saving: bool = bool(SAVE_EVALUATIONS or REPOSITORY) and load_evaluations()
     saved_count: int = known_count() if saving else 0
+    if SAVE_EVALUATIONS:
+        load_estimates()
     unsaved: bool = False
     save_at: float = time.monotonic() + SAVE_SECONDS
     solver: Solver = Solver()
@@ -1477,6 +1688,7 @@ def main() -> None:
             if cursor is not None and game.target is not None and cursor[0] != game.target:
                 cursor = game.target, 4
         if changed:             # show the move before any solving starts
+            carry(game)         # first, so the solver skips what is already known
             draw(screen, game, blind, dark, hints)
             pygame.display.flip()
         new: bool = solver.update(game)
@@ -1487,8 +1699,11 @@ def main() -> None:
             count: int = known_count()
             if count != saved_count and save_evaluations():
                 saved_count = count
+            if SAVE_EVALUATIONS:
+                save_estimates()
             unsaved, save_at = False, time.monotonic() + SAVE_SECONDS
         if evaluator.update(game, hints and not game.over):
+            unsaved = True
             draw(screen, game, blind, dark, hints)
             pygame.display.flip()
         if new:
@@ -1504,7 +1719,7 @@ def main() -> None:
             pygame.display.flip()
             bar_at = 0.0
         # sleep until something happens, but keep checking on a running search
-        busy: bool = bool(solver.job or opponent.job or held or evaluator.job)
+        busy: bool = bool(solver.jobs or opponent.job or held or evaluator.job)
         if busy:
             event: pygame.event.Event = pygame.event.wait(50)
         elif saving and unsaved:        # wake up in time for the next save
@@ -1515,6 +1730,20 @@ def main() -> None:
         changed = event.type != pygame.NOEVENT
         loaded: Game | None = None
         # Input: left click plays a move, keys are listed in KEYS.
+        if event.type == pygame.MOUSEWHEEL and entry is None and not settings_open:
+            for name, area in list_areas.items():
+                if area.collidepoint(pygame.mouse.get_pos()):
+                    turned: int = event.y + sum(e.y for e in pygame.event.get(pygame.MOUSEWHEEL))
+                    scroll_list(name, -turned)
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and entry is None \
+                and not settings_open:
+            paged = next(((name, rows) for spot, name, rows in page_spots if spot.collidepoint(event.pos)), None)
+            if paged is not None:
+                if paged[1]:
+                    scroll_list(*paged)
+                else:
+                    list_tab = paged[0]
+                continue
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and entry is None:
             pressed: tuple[int, int] | None = button_click(event.pos)
             if pressed is not None:     # a button does what its key does
@@ -1527,7 +1756,8 @@ def main() -> None:
             if event.type == pygame.KEYDOWN:
                 loaded = type_entry(event)
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            if settings_open:       # only its buttons work, handled above
+            if settings_open:       # its buttons are handled above; a click outside closes it
+                settings_open = settings_box.collidepoint(event.pos)
                 continue
             cursor = None
             keep: int | None = history_click(event.pos)
@@ -1562,7 +1792,7 @@ def main() -> None:
                     game = rotate(game)
                     cursor = None
             elif event.key in (pygame.K_PAGEUP, pygame.K_PAGEDOWN):
-                history_back += 1 if event.key == pygame.K_PAGEUP else -1
+                history_back += history_rows if event.key == pygame.K_PAGEUP else -history_rows
             elif event.key == pygame.K_SPACE:
                 if not game.over and not computers_turn:
                     game.play(*pick_move(game))
@@ -1595,12 +1825,15 @@ def main() -> None:
                 entry, settings_open = "", False
             elif event.key == pygame.K_v and event.mod & (pygame.KMOD_CTRL | pygame.KMOD_META):
                 loaded = load_position(clipboard())
+            elif event.key == pygame.K_w:      # switch between the two window sizes
+                fullscreen = False
+                screen = pygame.display.set_mode(window_size(not compact), pygame.RESIZABLE)
             elif event.key == pygame.K_F11:
                 fullscreen = not fullscreen
                 if fullscreen:  # (0, 0) means the screen's own resolution
                     screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
                 else:
-                    screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.RESIZABLE)
+                    screen = pygame.display.set_mode(window_size(False), pygame.RESIZABLE)
         if loaded:
             loaded.auto_draw = game.auto_draw
             game, ai_side = loaded, None    # so the computer does not move at once
@@ -1608,6 +1841,8 @@ def main() -> None:
     solver.close()
     opponent.close()
     evaluator.close()
+    if SAVE_EVALUATIONS:
+        save_estimates()
     if saving and save_evaluations() and REPOSITORY:
         upload_evaluations()
     pygame.quit()
