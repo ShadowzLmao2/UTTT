@@ -17,11 +17,8 @@
 #     python retest.py --fill --time 300    spend up to 300 s on each (default 60)
 #     python retest.py --fill --tries 50    try up to 50 positions made by removing marks
 #
-#     python retest.py --fill --step 1.3    how far above the earlier ones a record must be
-#
-# --fill finds outliers: a record whose score is not at least --step times (default
-# 1.5) the highest score among records with fewer open squares, or a number with
-# no record. Scores usually grow about 1.6 times per open square. For each, it takes a harder record from
+# --fill finds outliers: a record with a lower score than one with fewer open
+# squares, or a number with no record. For each, it takes a harder record from
 # above (fewer open squares, the nearest first) and removes X's and O's until the
 # number of open squares matches. One is removed if the record is one number up.
 # If none of those is hard enough, it changes the last moves of hard records.
@@ -30,7 +27,6 @@ sys.dont_write_bytecode = True  # no __pycache__ folders
 
 import argparse
 import itertools
-import math
 import random
 import time
 from collections.abc import Callable, Iterator
@@ -323,16 +319,11 @@ def search_back(only: list[int] | None = None) -> None:
     print(f"{saved} new record{'' if saved == 1 else 's'}.")
 
 
-STEP: float = 1.5       # a record should score this many times the ones with fewer open squares
-
-
-def is_outlier(records: dict[int, list[str]], number: int, step: float = STEP) -> tuple[bool, int]:
-    # Also returns the score this record needs: `step` times the highest score
-    # among records with fewer open squares.
+def is_outlier(records: dict[int, list[str]], number: int) -> tuple[bool, int]:
+    # Also returns the highest score among records with fewer open squares.
     above: int = max((int(row[3]) for n, row in records.items() if n < number and len(row) > 3), default=0)
-    needed: int = math.ceil(above * step)
     held: list[str] | None = records.get(number)
-    return above > 0 and (not held or len(held) < 4 or int(held[3]) < needed), needed
+    return above > 0 and (not held or len(held) < 4 or int(held[3]) < above), above
 
 
 def removals(source: Game, number: int) -> Iterator[Game]:
@@ -382,8 +373,7 @@ def removals(source: Game, number: int) -> Iterator[Game]:
                 yield made
 
 
-def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float = 60,
-                  step: float = STEP) -> None:
+def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float = 60) -> None:
     plain_check_in: Callable[[], None] = sg.check_in
     print("Press Q to stop.", flush=True)
     saved: int = 0
@@ -399,12 +389,12 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
                 if only and number not in only:
                     continue
                 records: dict[int, list[str]] = load_records()     # earlier fixes count
-                outlier, needed = is_outlier(records, number, step)
+                outlier, above = is_outlier(records, number)
                 if not outlier:
                     continue
                 held: list[str] | None = records.get(number)
                 own: int = int(held[3]) if held and len(held) > 3 else 0
-                print(f"{number} open is an outlier: score {own:,}, but should reach {needed:,}", flush=True)
+                print(f"{number} open is an outlier: score {own:,}, but fewer open squares reach {above:,}", flush=True)
                 sources: list[int] = sorted((n for n, row in records.items()
                                              if n < number and len(row) > 3 and int(row[3]) > own), reverse=True)[:3]
                 solved: int = 0
@@ -428,13 +418,13 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
                             saved += 1
                             save_record(number, seconds, code, score)
                             print(f"  from {source} open: {timing(seconds)} s  score {score:,}  NEW RECORD", flush=True)
-                        if own >= needed or solved >= tries:
+                        if own >= above or solved >= tries:
                             break
-                    if own >= needed or solved >= tries:
+                    if own >= above or solved >= tries:
                         break
                 # Removing marks gives only a few positions. If none was enough, change
                 # the last moves of hard records, as hardest_pos.py does.
-                if own < needed:
+                if own < above:
                     records = load_records()
                     parents: list = [moves_of(records[n][2]) for n in [*sources, number] if n in records]
                     rng: random.Random = random.Random()
@@ -442,12 +432,12 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
                     began: float = time.monotonic()
                     shown: float = 0.0
                     misses: int = 0
-                    while own < needed and time.monotonic() - began < limit and misses < 200_000:
+                    while own < above and time.monotonic() - began < limit and misses < 200_000:
                         if pressed():
                             raise Quit
                         made = candidate(rng, number, parents)
                         key: tuple[int, ...] | None = repeat_key(made[1]) if made else None
-                        if not made or key is None or key in seen:
+                        if not made or key in seen:
                             misses += 1
                             continue
                         misses = 0
@@ -471,7 +461,7 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
                             shown = time.monotonic()
                             show_bar(f"{number} open: {solved:,} solved, {shown - began:.0f} of {limit:g} s")
                     show_bar("")
-                print(f"  {'fixed' if own >= needed else 'still an outlier'} after solving {solved:,}", flush=True)
+                print(f"  {'fixed' if own >= above else 'still an outlier'} after solving {solved:,}", flush=True)
     except (Quit, KeyboardInterrupt):
         show_bar("")
         print("\nStopped early.")
@@ -487,15 +477,13 @@ def main() -> None:
     parser.add_argument("--fill", action="store_true", help="improve outliers by removing X's and O's")
     parser.add_argument("--tries", type=int, default=20, help="positions to solve for each outlier (with --fill)")
     parser.add_argument("--time", type=float, default=60, help="seconds to spend on each outlier (with --fill)")
-    parser.add_argument("--step", type=float, default=STEP,
-                        help=f"times the earlier records' score an outlier must reach (with --fill, default {STEP})")
     args = parser.parse_args()
     try:
         chosen: list[int] | None = parse_order(",".join(args.numbers)) if args.numbers else None
     except ValueError:
         parser.error("give numbers or ranges from 1 to 81, e.g. 9-20 30")
     if args.fill:
-        fill_outliers(chosen, args.tries, args.time, args.step)
+        fill_outliers(chosen, args.tries, args.time)
     elif args.back:
         search_back(chosen)
     else:

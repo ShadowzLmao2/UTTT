@@ -65,8 +65,8 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | Action | Result |
 |---|---|
 | Left click a square | Play a move |
-| Left click a setting in the controls list | Switch it, the same as its key (`-` and `+` change the AI depth) |
-| Left click a move in the history | Go back to the position after that move (later moves are removed) |
+| Left click a single key in the controls list | The same as pressing it (`-` and `+` change the AI depth) |
+| Left click a move in the history | Show the position after that move. Later moves stay, faded, so you can click forward again. Playing a different move replaces them |
 | Mouse wheel | Scroll the move history |
 
 ### Keys
@@ -83,7 +83,7 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | L | Load a position from its code |
 | Ctrl+V | Load a copied position code straight away |
 | I | Choose what the AI plays: O, then X, then both, then off |
-| + / - | Change how many moves ahead the AI looks (1 to 20) |
+| + / - | Change how many moves ahead the AI looks (1 to 30; starts at 14, and above 18 is slow) |
 | H | Hints on or off |
 | T | Top left on or off |
 | A | Auto draw on or off |
@@ -224,14 +224,14 @@ Retesting **overwrites** each record's time and score, even if the new time is s
 
 With `--back`, wherever a record takes longer than the next one (which has more open squares), one move is taken back in every possible way and each result is solved. Any that beats a record is saved.
 
-With `--fill`, an outlier is a record that does not score at least 1.5 times (`--step`) the best with fewer open squares, or a missing number. X's and O's are removed from a harder record above it until the open squares match, and any harder result is saved. If that is not enough, it changes the last moves of hard records until the time runs out.
+With `--fill`, an outlier is a record with a lower score than one with fewer open squares, or a missing number. X's and O's are removed from a harder record above it until the open squares match, and any harder result is saved. If that is not enough, it changes the last moves of hard records until the time runs out.
 
 ### Shorten codes
 
 ```sh
-python shorten.py CODE               # find a shorter code, no time limit (Q: best so far)
+python shorten.py CODE               # find a shorter code for a position
 python shorten.py                    # shorten all record codes
-python shorten.py CODE --time 120    # stop after 120 s (records: 60 s per code by default)
+python shorten.py CODE --time 120    # search longer (default 60 s per code)
 ```
 
 ## Slowest positions
@@ -243,9 +243,30 @@ python shorten.py CODE --time 120    # stop after 120 s (records: 60 s per code 
 
 These are ranked by measured time, so unlike the score they depend on the computer and vary between runs.
 
+## Openings
+
+`openings.py` has the AI rate every opening up to 5 moves (mirrored ones once).
+
+```sh
+python openings.py                # 5 moves, searching 12 moves past them
+python openings.py --depth 14     # better ratings, much slower
+python openings.py --moves 3      # quick
+python openings.py --cores 4      # how many CPU cores to use
+```
+
+Press Q to stop. Finished searches are kept in `openings_search.txt`, so the next run at the same depth carries on. Ratings go to `openings.txt`. They are the AI's estimates, not proof. Where a search proves that a side loses, the opening is written to `openings_losses.txt` straight away and never searched again.
+
 ## Settings
 
 All of these are in `config.py`.
+
+`ai_openings` makes the GUI's AI follow openings. Each is a line of moves from the start of the game, for both players, in the [notation](#notation) below:
+
+```python
+ai_openings: list[str] = ["551", "559"]
+```
+
+While the game so far matches the start of a line, the AI plays its next move. The first matching line wins. After the line ends, or once you play something else, the AI thinks for itself.
 
 | Setting | What it does when turned on |
 |---|---|

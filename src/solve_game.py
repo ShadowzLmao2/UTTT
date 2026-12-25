@@ -498,6 +498,7 @@ shared: tuple[Callable, Callable, Callable, Callable] | None = None     # set by
 fast_shorten: Callable[..., tuple[list[Move] | None, bool]] | None = None   # set by fast_solve: shorten.py's search in C
 fast_progress: Callable[[], tuple[float, int]] | None = None            # set by fast_solve: how far the C search is
 fast_candidates: Callable[..., list] | None = None      # set by fast_solve, for hardest_pos.py
-fast_peek: Callable[[], tuple[int, int]] | None = None     # set by fast_solve: work of the running search
 fast_lookahead: Callable[..., int] | None = None       # set by fast_solve, for lookahead.py
+fast_think: "Callable | None" = None      # the computer player, see lookahead.best_move()
+think_value: int = 0      # the rating from the last fast_think()
 fast_solve.install(sys.modules[__name__])

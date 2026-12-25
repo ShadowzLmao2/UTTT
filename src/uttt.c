@@ -654,6 +654,30 @@ static int guess_value(const Board *g) {
     return total[me] - total[me ^ 1] + (g->target < 0 ? 40 : 0);
 }
 
+static __thread int ahead_killer[82][2], ahead_history[2][81];
+
+// The board's 8 rotations and mirrors: where each cell (or board) goes, and back.
+static uint8_t turn_to[8][9], turn_from[8][9];
+static uint16_t turned[8][512];
+#define TURN_MARKS 8        // mirrored positions are only worth finding this early
+
+static void init_turns(void) {
+    if (turned[7][FULL]) return;
+    for (int s = 0; s < 8; s++) {
+        for (int i = 0; i < 9; i++) {
+            int x = i % 3, y = i / 3, t;
+            if (s & 1) x = 2 - x;
+            if (s & 2) y = 2 - y;
+            if (s & 4) { t = x; x = y; y = t; }
+            turn_to[s][i] = (uint8_t)(y * 3 + x);
+            turn_from[s][y * 3 + x] = (uint8_t)i;
+        }
+        for (int m = 0; m < 512; m++)
+            for (int i = 0; i < 9; i++)
+                if (m >> i & 1) turned[s][m] |= 1 << turn_to[s][i];
+    }
+}
+
 // As search(). `unknown` is what an unfinished line is worth to `mover`; 0 means evaluate.
 static int look(const Board *g, int depth, int alpha, int beta, int mover, int unknown) {
     if (g->winner >= 0) return -AHEAD_WIN;
@@ -661,14 +685,35 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
     if (depth == 0)
         return !unknown ? guess_value(g) : g->player == mover ? unknown : -unknown;
 
-    u64 key[3] = {0, 0, 0};
+    u64 key[3] = {0, 0, 0}, v[9];
+    int marks = 0, turn = 0;
     for (int b = 0; b < 9; b++) {
-        u64 v = g->closed >> b & 1
-              ? 1 << 18 | (g->won[0] >> b & 1) | (g->won[1] >> b & 1) << 1
-              : g->marks[0][b] | g->marks[1][b] << 9;
-        key[b / 3] |= v << 19 * (b % 3);
+        v[b] = g->closed >> b & 1
+             ? 1 << 18 | (g->won[0] >> b & 1) | (g->won[1] >> b & 1) << 1
+             : g->marks[0][b] | g->marks[1][b] << 9;
+        key[b / 3] |= v[b] << 19 * (b % 3);
+        marks += FILLED[g->marks[0][b] | g->marks[1][b]];
     }
     key[2] |= (u64)(g->target + 1) << 57 | (u64)g->player << 61 | 1ULL << 62;
+    // early on, rotated and mirrored positions share one table entry
+    if (marks <= TURN_MARKS && depth >= 3)
+        for (int s = 1; s < 8; s++) {
+            u64 other[3] = {0, 0, 0};
+            for (int b = 0; b < 9; b++) {
+                int from = turn_from[s][b];
+                u64 w = v[from];
+                if (!(g->closed >> from & 1))
+                    w = turned[s][g->marks[0][from]] | (u64)turned[s][g->marks[1][from]] << 9;
+                other[b / 3] |= w << 19 * (b % 3);
+            }
+            other[2] |= (u64)(g->target < 0 ? 0 : turn_to[s][g->target] + 1) << 57
+                      | (u64)g->player << 61 | 1ULL << 62;
+            if (other[2] < key[2] || (other[2] == key[2] && (other[1] < key[1]
+                || (other[1] == key[1] && other[0] < key[0])))) {
+                memcpy(key, other, sizeof key);
+                turn = s;
+            }
+        }
     u64 extra = (u64)depth << 2 | (unknown > 0 ? 2 : unknown < 0 ? 1 : 0);
     u64 hash = ((key[0] * 0x9E3779B97F4A7C15ULL ^ key[1]) * 0xC2B2AE3D27D4EB4FULL ^ key[2])
                * 0x165667B19E3779F9ULL + extra * 0x27D4EB2F165667C5ULL;
@@ -679,6 +724,7 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
         low = (int)(e->packed & 0x1FFFFF) - AHEAD_WIN;
         high = (int)(e->packed >> 21 & 0x1FFFFF) - AHEAD_WIN;
         first = (int)(e->packed >> 42 & 127) - 1;
+        if (first >= 0 && turn) first = turn_from[turn][first / 9] * 9 + turn_from[turn][first % 9];
         if (low >= beta || low == high) return low;
         if (high <= alpha) return high;
     }
@@ -690,13 +736,18 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
             moves[count++] = b * 9 + low_bit(m);
     }
     // the best move from last time, then moves that win a board, then the rest
-    int order[81], n = 0;
-    if (first >= 0) order[n++] = first;
-    for (int wins = 1; wins >= 0; wins--)
-        for (int i = 0; i < count; i++)
-            if (moves[i] != first &&
-                (COMPLETES[g->marks[p][moves[i] / 9]] >> moves[i] % 9 & 1) == wins)
-                order[n++] = moves[i];
+    // then moves that cut off elsewhere at this depth, and ones that often have
+    int order[81], rank[81], n = 0;
+    for (int i = 0; i < count; i++) {
+        int m = moves[i], b = m / 9, c = m % 9;
+        int score = m == first ? 1 << 30
+                  : (COMPLETES[g->marks[p][b]] >> c & 1) << 29
+                    | (m == ahead_killer[depth][0]) << 28 | (m == ahead_killer[depth][1]) << 27;
+        if (!score) score = ahead_history[p][m] - ((g->closed >> c & 1) << 26) + (1 << 26);
+        int j = n++;
+        while (j && rank[j - 1] < score) { rank[j] = rank[j - 1]; order[j] = order[j - 1]; j--; }
+        rank[j] = score; order[j] = m;
+    }
 
     int best = -AHEAD_WIN - 1, best_move = first, floor = alpha;
     for (int i = 0; i < n; i++) {
@@ -707,13 +758,22 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
         value -= (value > AHEAD_NEAR) - (value < -AHEAD_NEAR);
         if (value > best) { best = value; best_move = order[i]; }
         if (value > floor) floor = value;
-        if (floor >= beta) break;
+        if (floor >= beta) {
+            if (ahead_killer[depth][0] != order[i]) {
+                ahead_killer[depth][1] = ahead_killer[depth][0];
+                ahead_killer[depth][0] = order[i];
+            }
+            if (ahead_history[p][order[i]] < 1 << 24) ahead_history[p][order[i]] += depth * depth;
+            break;
+        }
     }
     if (best <= alpha) high = best;
     else if (best >= beta) low = best;
     else low = high = best;
+    int kept = best_move;
+    if (kept >= 0 && turn) kept = turn_to[turn][kept / 9] * 9 + turn_to[turn][kept % 9];
     *e = (Ahead){key[0], key[1], key[2], (u64)(low + AHEAD_WIN) | (u64)(high + AHEAD_WIN) << 21
-                 | (u64)(best_move + 1) << 42 | (u64)tag << 49};
+                 | (u64)(kept + 1) << 42 | (u64)tag << 49};
     return best;
 }
 
@@ -721,6 +781,7 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
 // Returns 0 if there is no room for the table.
 EXPORT int uttt_lookahead(const int *state, int depth, int mover, int unknown, int *value) {
     init_tables();
+    init_turns();
     if (!ahead && !(ahead = calloc(AHEAD, sizeof *ahead))) return 0;
     Board g;
     memcpy(&g, state, sizeof g);

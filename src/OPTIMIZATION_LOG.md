@@ -2,6 +2,36 @@
 
 Notes for later changes to `solve_game.py`. Newest first.
 
+## 2026-12-25: faster opening look-ahead (uttt.c, lookahead.py), kept
+
+`look()` now tries killer and history moves after the winning ones, and shares
+table entries between rotated and mirrored positions while there are 8 marks or
+fewer. `rate()` skips the two certain-result searches when the game can't end
+within the depth.
+
+`python lookahead.py --depth 10 / 11 / 12`: 1.9 / 7.6 / 30.7 s before, 0.5 / 1.5 /
+4.8 s after, with the same ratings. 1500 random positions at depth 1-8 give the
+same values as before. Measured on one Linux core, without the PGO build.
+
+## 2026-12-24: faster --fill search (retest.py), written on an older copy
+
+Not yet merged with `--step`. These changes are to the search, not the solver.
+
+- Solve a changed position first, and look for a game that reaches it only if it
+  beats the record. A failing `legal_order` took about 1.5 s, far longer than
+  solving a small position.
+- Call `factor()` once, not for every position (it reads files each time).
+- Skip positions that differ only in the marks on closed boards.
+- Solve in worker processes, in batches of about 0.25 s. Sending one position at
+  a time was slower than not using workers at all.
+
+The last two together: 1.94 million places checked in 40 s against 1.08 million,
+on 16 open with one core. More cores have not been measured.
+
+Also added, as a search change and not a speed one: a `+1 move` stage, from the
+record with one fewer open square. It finished 148,800 places on 16 open without
+a new record.
+
 ## 2026-12-22: ordering by safe replies, and proof-number search (both rejected)
 
 Ordering: counting only the opponent's safe replies, with two-in-a-row 40 -> 20,

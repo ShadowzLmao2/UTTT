@@ -2,7 +2,6 @@
 # Without the library nothing changes and the Python search is used.
 #
 #     python fast_solve.py     build the library (needs gcc)
-import array
 import ctypes
 import os
 import shutil
@@ -11,35 +10,11 @@ import subprocess
 import sys
 import tempfile
 import threading
-import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIBRARY = os.path.join(HERE, "uttt.dll" if os.name == "nt" else "uttt.so")
 LOW = (1 << 63) - 1
 CHECK = ctypes.CFUNCTYPE(ctypes.c_int)
-# learned move-ordering weights, made by train_weights.py
-WEIGHTS_FILE = os.path.join(HERE, "weights.bin")
-WEIGHT_COUNT = 19683 * 10 + 3
-
-
-def save_weights(values) -> None:
-    with open(WEIGHTS_FILE, "wb") as file:
-        file.write(zlib.compress(array.array("h", values).tobytes(), 9))
-
-
-def load_weights() -> "array.array | None":
-    # None if there is no weights file or it can't be used.
-    if not os.path.exists(WEIGHTS_FILE):
-        return None
-    try:
-        with open(WEIGHTS_FILE, "rb") as file:
-            values = array.array("h", zlib.decompress(file.read()))
-    except (OSError, ValueError, zlib.error):
-        values = array.array("h")
-    if len(values) != WEIGHT_COUNT:
-        print("weights.bin is damaged or out of date, so it is not used.", file=sys.stderr)
-        return None
-    return values
 
 
 def build() -> None:
@@ -106,21 +81,7 @@ def install(sg) -> None:
     if not hasattr(lib, "uttt_shorten"):
         print("uttt.c has changed: run python fast_solve.py to rebuild it.", file=sys.stderr)
         return
-    weights = load_weights()
-    if weights is not None:
-        if hasattr(lib, "uttt_set_weights"):
-            lib.uttt_set_weights((ctypes.c_int16 * WEIGHT_COUNT)(*weights), WEIGHT_COUNT)
-        else:
-            print("Run python build.py to use the learned weights.", file=sys.stderr)
     u64, i = ctypes.c_uint64, ctypes.c_int
-    if hasattr(lib, "uttt_peek"):       # for hardest_pos.py; an old build lacks it
-        def peek() -> tuple[int, int]:
-            # The work of the search this thread is in the middle of.
-            done = (u64 * 2)()
-            lib.uttt_peek(done)
-            return done[0], done[1]
-
-        sg.fast_peek = peek
     lib.uttt_init.argtypes = [u64]
     lib.uttt_search.argtypes = [u64] * 4 + [i] * 8 + [CHECK, ctypes.POINTER(i), ctypes.POINTER(u64)]
     size = 0
@@ -189,31 +150,18 @@ def install(sg) -> None:
 
     lib.uttt_shorten.argtypes = [ctypes.POINTER(i), i, i, ctypes.c_double, ctypes.POINTER(i)]
 
-    def shorten(marks, target: int, limit: int, seconds: float, stop=lambda: False):
-        # Runs on a side thread, so that Q and Ctrl+C can be noticed. Both make the
-        # search return the best it has; Ctrl+C only when there is no time limit.
+    def shorten(marks, target: int, limit: int, seconds: float):
+        # Runs on a side thread so that Ctrl+C still works.
         moves, answer = (i * 81)(), []
         flat = (i * 18)(*marks[0], *marks[1])
         thread = threading.Thread(daemon=True, target=lambda: answer.append(
             lib.uttt_shorten(flat, target, limit, seconds, moves)))
-        total = sum(bin(m).count("1") for player in marks for m in player)
         thread.start()
-        try:
-            while thread.is_alive():
-                try:
-                    if stop():
-                        lib.uttt_abort(1)
-                    thread.join(0.1)
-                except KeyboardInterrupt:
-                    if seconds != float("inf"):
-                        raise
-                    lib.uttt_abort(1)
-        finally:
-            lib.uttt_abort(1)
-            thread.join()
-            lib.uttt_abort(0)
+        while thread.is_alive():
+            thread.join(0.1)
         if not answer or answer[0] == -2:
             raise MemoryError("no room for the table")
+        total = sum(bin(m).count("1") for player in marks for m in player)
         found = [divmod(move, 9) for move in moves[:total]] if answer[0] in (1, 2) else None
         return found, answer[0] in (0, 1)     # 2: shorter, maybe not the shortest
 
@@ -263,6 +211,29 @@ def install(sg) -> None:
         sg.fast_lookahead = lookahead
     else:
         print("uttt.c has changed: run python fast_solve.py to rebuild it.", file=sys.stderr)
+
+    if hasattr(lib, "uttt_think"):
+        ints = ctypes.POINTER(i)
+        lib.uttt_think.argtypes = [ints, i, u64, ints, ints]
+
+        def think(game, depth: int, seed: int, report=None):
+            state = (i * 24)(*game.marks[0], *game.marks[1], *game.won, game.closed, game.player,
+                             -1 if game.target is None else game.target,
+                             -1 if game.winner is None else game.winner)
+            done, value, answer = i(0), i(), []
+            thread = threading.Thread(daemon=True, target=lambda: answer.append(
+                lib.uttt_think(state, depth, seed, ctypes.byref(done), ctypes.byref(value))))
+            thread.start()
+            while thread.is_alive():
+                thread.join(0.05)
+                if report:
+                    report(done.value)
+            if not answer or answer[0] < 0:
+                raise MemoryError("no room for the table")
+            sg.think_value = value.value    # how good it is for the player to move
+            return divmod(answer[0], 9)
+
+        sg.fast_think = think
 
     def clear() -> None:
         sg.table.clear()

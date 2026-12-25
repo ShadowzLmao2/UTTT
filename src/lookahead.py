@@ -92,6 +92,33 @@ def search(game: Game, depth: int, alpha: int, beta: int, leaf: Callable[[Game],
     return best
 
 
+def can_end(game: Game, depth: int) -> bool:
+    # False if no line of `depth` moves could finish the game, so that there is
+    # nothing certain to look for. Both tests only count the fewest marks needed.
+    drawn: int = game.closed & ~(game.won[0] | game.won[1])
+    to_close: int = 0
+    needs: list[list[int]] = [[99] * 9, [99] * 9]     # marks each player still needs on each board
+    for b in range(9):
+        for p in (0, 1):
+            if game.won[p] >> b & 1:
+                needs[p][b] = 0
+            elif not game.closed >> b & 1:
+                needs[p][b] = min((3 - (line & game.marks[p][b]).bit_count()
+                                   for line in LINES if not line & game.marks[1 - p][b]), default=99)
+        if not game.closed >> b & 1:
+            free: int = 9 - (game.marks[0][b] | game.marks[1][b]).bit_count()
+            to_close += min(free, needs[0][b], needs[1][b])
+    if to_close <= depth:
+        return True
+    for p in (0, 1):
+        for line in LINES:
+            if not line & (game.won[1 - p] | drawn):
+                need: int = sum(needs[p][b] for b in sg.BITS[line])
+                if 2 * need - (p == game.player) <= depth:      # they only get every other move
+                    return True
+    return False
+
+
 def value_of(game: Game, depth: int, mover: int, unknown: int, table: Table) -> int:
     # search() from the whole window, in C when the library is built. An unfinished
     # line is worth `unknown` to `mover`, or is evaluated when `unknown` is 0.
@@ -109,9 +136,12 @@ def rate(game: Game, move: Move, depth: int, tables: list[Table]) -> tuple[tuple
     game.play(*move)
     # Count every unfinished line as lost, then as won. What still holds is certain.
     bounds: list[int] = []
-    for table, unknown in zip(tables, (-WIN, WIN)):
-        value: int = -value_of(game, depth - 1, mover, unknown, table)
-        bounds.append(value - (value > NEAR) + (value < -NEAR))
+    if can_end(game, depth - 1):
+        for table, unknown in zip(tables, (-WIN, WIN)):
+            value: int = -value_of(game, depth - 1, mover, unknown, table)
+            bounds.append(value - (value > NEAR) + (value < -NEAR))
+    else:       # too early for a certain result, so don't spend time looking
+        bounds = [-WIN, WIN]
     worst, best = bounds
     if worst > NEAR:
         answer = (3, worst), f"WIN in {WIN - worst}"
