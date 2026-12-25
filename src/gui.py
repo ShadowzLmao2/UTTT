@@ -1319,10 +1319,12 @@ def load_estimates() -> None:
     # are only guesses, and get worked out again.
     try:
         with gzip.open(ESTIMATES_FILE, "rb") as file:
-            version, values, done = pickle.load(file)
+            version, values, done, *later = pickle.load(file)     # older files have no `backed`
         if version == ESTIMATES_VERSION:
             estimates.update(values)
             estimated.update(done)
+            if later:
+                backed.update(later[0])
     except FileNotFoundError:
         pass
     except Exception as error:      # a damaged file can raise almost anything
@@ -1333,7 +1335,7 @@ def save_estimates() -> None:
     try:
         with gzip.open(ESTIMATES_FILE + ".tmp", "wb") as file:
             # without the C library the deeper searches are skipped, so don't file them as done
-            pickle.dump((ESTIMATES_VERSION, estimates, estimated if solve_game.fast_lookahead else {}), file)
+            pickle.dump((ESTIMATES_VERSION, estimates, estimated if solve_game.fast_lookahead else {}, backed), file)
         os.replace(ESTIMATES_FILE + ".tmp", ESTIMATES_FILE)
     except OSError as error:
         print(f"Could not save the estimates: {error}")
@@ -1585,9 +1587,46 @@ estimated: dict[PositionKey, int] = {}     # how deep each position has been sea
 ESTIMATE_SCALE: float = 200     # the lookahead score that shows as 0.76
 
 
+# What searches of later positions said about a move, and how many moves ahead that
+# saw, filed like `estimates`. Used when it saw further than this position's search.
+backed: dict[tuple[int, int], tuple[float, int]] = {}
+
+
 def estimate_of(game: Game, move: Move) -> float | None:
     filed: Stored = stored(game)
+    later: tuple[float, int] | None = backed.get((filed.key, filed.code(move)))
+    if later is not None and later[1] > estimated.get(position_key(game), 0):
+        return later[0]
     return estimates.get((filed.key, filed.code(move)))
+
+
+def back_up(game: Game) -> None:
+    # remember() for evaluations: the move that led to a position is worth the
+    # opposite of the best reply there. Goes back from the latest position, so that
+    # what is found many moves later reaches the start.
+    here: Game = copy.deepcopy(game)
+    while here.history:
+        depth: int = estimated.get(position_key(here), 0)
+        values: list[float] = []
+        if depth and not here.over:
+            results: Stored = stored(here)
+            for move in unique_moves(here):
+                value: float | None = results.get(move)
+                if value is None:
+                    value = estimate_of(here, move)
+                    if value is not None and (results.key, results.code(move)) in no_win:
+                        value = min(value, 0.0)
+                if value is None:       # the best reply needs every reply
+                    values = []
+                    break
+                values.append(value)
+        board: int = here.history[-1][0]
+        marks: int = here.marks[1 - here.player][board]
+        here.undo()
+        if values:
+            cell: int = (marks ^ here.marks[here.player][board]).bit_length() - 1
+            filed: Stored = stored(here)
+            backed[filed.key, filed.code((board, cell))] = -max(values), depth + 1
 
 
 def for_x(value: float, player: int) -> float:
@@ -1797,7 +1836,10 @@ def main() -> None:
             if SAVE_EVALUATIONS:
                 save_estimates()
             unsaved, save_at = False, time.monotonic() + SAVE_SECONDS
-        if evaluator.update(game, hints and not game.over):
+        evaluated: bool = evaluator.update(game, hints and not game.over)
+        if evaluated or new or changed:
+            back_up(game)
+        if evaluated:
             unsaved = True
             draw(screen, game, blind, dark, hints)
             pygame.display.flip()

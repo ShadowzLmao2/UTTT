@@ -55,7 +55,6 @@ The solver runs without building, but it is much faster built.
 | `python main.py --ai both` | The AI plays itself |
 | `python main.py --ai both --depth 8` | The AI looks exactly 8 moves ahead |
 | `python main.py --3x3` | Ordinary 3x3 tic-tac-toe |
-| `python standardttt.py` | Ordinary 3x3 tic-tac-toe |
 
 Without `--depth`, the AI decides how far to look based on how long it takes. Press Ctrl+C to stop a game.
 
@@ -100,7 +99,7 @@ The buttons on the right are for playing. The settings screen (Esc) has the comp
 
 ### Evaluations
 
-A move the solver has no answer for yet shows an evaluation from -1 to 1: above 0 is good for X, below 0 is good for O. It comes from looking ahead as far as the depth setting (14 to start with; evaluations round odd numbers up). Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0.
+A move the solver has no answer for yet shows an evaluation from -1 to 1: above 0 is good for X, below 0 is good for O. It comes from looking ahead as far as the depth setting (14 to start with; evaluations round odd numbers up). Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0. What is found in later positions is passed back to the moves that led there, so it is still shown after an undo.
 
 ### Top left
 
