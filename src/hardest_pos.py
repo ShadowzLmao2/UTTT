@@ -314,7 +314,7 @@ def code_version() -> str:
     digest = hashlib.sha256(b"C" if sg.shared else b"Python")
     names: list[str] = ["solve_game.py"]
     if sg.shared:
-        names += ["uttt.c", "fast_solve.py"]    # not the built file, which differs between computers
+        names += ["uttt.c", "fast_solve.py", "weights.bin"]    # not the built file, which differs between computers
     for name in names:
         path: str = os.path.join(here, name)
         if os.path.exists(path):

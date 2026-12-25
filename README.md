@@ -65,9 +65,8 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | Action | Result |
 |---|---|
 | Left click a square | Play a move |
-| Left click a single key in the controls list | The same as pressing it (`-` and `+` change the AI depth) |
-| Left click a move in the history | Show the position after that move. Later moves stay, faded, so you can click forward again. Playing a different move replaces them |
-| Mouse wheel | Scroll the move history |
+| Left click a button | The same as pressing its key |
+| Left click a move in the Moves list | Show the position after that move. Later moves stay, faded, so you can click forward again. Playing a different move replaces them |
 
 ### Keys
 
@@ -76,14 +75,14 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | Arrow keys | Choose a square (the first press shows the cursor) |
 | Enter | Play the chosen square |
 | O | Rotate Board, when the button is showing |
-| Page Up / Page Down | Scroll the move history |
+| Page Up / Page Down | Scroll the Moves list |
 | Ctrl+Z | Undo |
 | R | Restart |
 | Space | Auto move: a winning move if one is found, or a drawing move if a draw is best. Otherwise a move not known to lose, if there is one |
 | L | Load a position from its code |
 | Ctrl+V | Load a copied position code straight away |
 | I | Choose what the AI plays: O, then X, then both, then off |
-| + / - | Change how many moves ahead the AI looks (1 to 30; starts at 14, and above 18 is slow) |
+| + / - | Change how many moves ahead the AI looks (1 to 20; starts at 10, and each 2 more is about 10 times slower) |
 | H | Hints on or off |
 | T | Top left on or off |
 | A | Auto draw on or off |
@@ -92,7 +91,13 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | M | Print the moves so far as `board-square` pairs |
 | P | Print the position code |
 | F11 | Fullscreen |
-| Esc | Quit |
+| Esc | Open or close the settings screen |
+
+The buttons on the right are for playing. The settings screen (Esc) has the computer player, game and display options, printing, and Quit. Every key above works without opening it.
+
+### Evaluations
+
+A move the solver has no answer for yet shows an evaluation from -1 to 1 for the player making it: above 0 is good, below 0 is bad. It comes from looking up to 10 moves ahead. Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0.
 
 ### Top left
 

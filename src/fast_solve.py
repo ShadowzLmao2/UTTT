@@ -2,6 +2,7 @@
 # Without the library nothing changes and the Python search is used.
 #
 #     python fast_solve.py     build the library (needs gcc)
+import array
 import ctypes
 import os
 import shutil
@@ -10,11 +11,38 @@ import subprocess
 import sys
 import tempfile
 import threading
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIBRARY = os.path.join(HERE, "uttt.dll" if os.name == "nt" else "uttt.so")
 LOW = (1 << 63) - 1
 CHECK = ctypes.CFUNCTYPE(ctypes.c_int)
+
+# learned move-ordering weights, made by train_weights.py
+WEIGHTS_FILE = os.path.join(HERE, "weights.bin")
+WEIGHT_COUNT = 19683 * 10 + 3
+
+
+def save_weights(values) -> None:
+    # Written to a new file first, so a crash can't leave half a file.
+    with open(WEIGHTS_FILE + ".tmp", "wb") as file:
+        file.write(zlib.compress(array.array("h", values).tobytes(), 9))
+    os.replace(WEIGHTS_FILE + ".tmp", WEIGHTS_FILE)
+
+
+def load_weights() -> "array.array | None":
+    # None if there is no weights file or it can't be used.
+    if not os.path.exists(WEIGHTS_FILE):
+        return None
+    try:
+        with open(WEIGHTS_FILE, "rb") as file:
+            values = array.array("h", zlib.decompress(file.read()))
+    except (OSError, ValueError, zlib.error):
+        values = array.array("h")
+    if len(values) != WEIGHT_COUNT:
+        print("weights.bin is damaged or out of date, so it is not used.", file=sys.stderr)
+        return None
+    return values
 
 
 def build() -> None:
@@ -82,6 +110,12 @@ def install(sg) -> None:
         print("uttt.c has changed: run python fast_solve.py to rebuild it.", file=sys.stderr)
         return
     u64, i = ctypes.c_uint64, ctypes.c_int
+    weights = load_weights()
+    if weights is not None:
+        if hasattr(lib, "uttt_set_weights"):
+            lib.uttt_set_weights((ctypes.c_int16 * WEIGHT_COUNT)(*weights), WEIGHT_COUNT)
+        else:
+            print("Run python build.py to use the learned weights.", file=sys.stderr)
     lib.uttt_init.argtypes = [u64]
     lib.uttt_search.argtypes = [u64] * 4 + [i] * 8 + [CHECK, ctypes.POINTER(i), ctypes.POINTER(u64)]
     size = 0

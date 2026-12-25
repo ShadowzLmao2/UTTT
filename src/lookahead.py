@@ -170,26 +170,33 @@ def different(game: Game) -> list[Move]:
     return list(found.values())
 
 
-def choose_move(game: Game, fixed: int | None = None) -> Move:
+def choose_move(game: Game, fixed: int | None = None,
+                report: Callable[[bool, float], None] | None = None) -> Move:
     # The computer's move in the GUI. Solves exactly near the end. Otherwise looks
     # `fixed` moves ahead, or without it 2, 4, 6... moves while that stays quick.
+    # `report(solving, fraction done)` lets the window show how far it has got.
     start: float = time.perf_counter()
     if sg.playable_empties(game) <= SOLVE_EMPTIES:
+        if report:
+            report(True, 0.0)
         answer: tuple[int, Move] | None = sg.solve(game, 81, SOLVE_SECONDS)
         if answer and answer[0] >= 0:       # if lost, look for the longest resistance below
             return answer[1]
         start = time.perf_counter()
     moves: list[Move] = different(game)
     best: list[Move] = moves
-    depth: int = fixed or 2
+    depth: int = 2 if fixed is None else 2 - fixed % 2     # ends exactly on `fixed`
     while len(moves) > 1:
         tables: list[Table] = [{}, {}, {}]
         keys: list[tuple[int, int]] = [rate(game, move, depth, tables)[0] for move in moves]
         top: tuple[int, int] = max(keys)
         best = [move for move, key in zip(moves, keys) if key == top]
-        # stop at a certain win, or when two moves deeper would take too long
+        if report and fixed:
+            report(False, depth / fixed)
+        # stop at a certain win, at the depth asked for, or (with none asked for)
+        # when two moves deeper would take too long
         limit: float = THINK_SECONDS if sg.fast_lookahead else THINK_SECONDS / 3
-        if fixed or top[0] == 3 or time.perf_counter() - start > limit or depth >= 81:
+        if top[0] == 3 or depth >= (fixed or 81) or (fixed is None and time.perf_counter() - start > limit):
             break
         depth += 2
     return random.choice(best)      # equally good moves: vary the games

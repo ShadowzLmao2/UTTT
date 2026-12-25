@@ -26,7 +26,7 @@ import solve_game as sg
 from analyze import from_moves
 from game import Game
 from hardest_pos import keyboard
-from lookahead import NEAR, moves_in
+from lookahead import NEAR, moves_in, value_of
 from parallel import DEFAULT_CORES
 
 HERE: str = os.path.dirname(os.path.abspath(__file__))
@@ -107,8 +107,8 @@ def start_worker() -> None:
 def search(job: tuple[str, int]) -> tuple[str, int]:
     # The rating for the player to move, looking `depth` moves ahead.
     code, depth = job
-    sg.fast_think(from_moves(code), depth, 1)
-    return code, sg.think_value
+    game: Game = from_moves(code)
+    return code, value_of(game, depth, game.player, 0, {})
 
 
 def load(depth: int) -> dict[str, int]:
@@ -220,7 +220,7 @@ def main() -> None:
     args = parser.parse_args()
     if not 1 <= args.moves <= 6 or not 1 <= args.depth <= 30 or args.cores < 1:
         parser.error("--moves must be 1-6, --depth 1-30 and --cores at least 1")
-    if not sg.fast_think:
+    if not sg.fast_lookahead:
         sys.exit("This needs the C solver. Run: python build.py")
 
     print("Listing openings...", flush=True)

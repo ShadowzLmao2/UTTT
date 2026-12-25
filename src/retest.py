@@ -437,7 +437,7 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
                             raise Quit
                         made = candidate(rng, number, parents)
                         key: tuple[int, ...] | None = repeat_key(made[1]) if made else None
-                        if not made or key in seen:
+                        if not made or key is None or key in seen:
                             misses += 1
                             continue
                         misses = 0
