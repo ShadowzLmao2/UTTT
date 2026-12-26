@@ -100,7 +100,7 @@ The buttons on the right are for playing. The settings screen (Esc) has the comp
 
 ### Evaluations
 
-A move the solver has no answer for yet shows an evaluation from -1 to 1: above 0 is good for X, below 0 is good for O. It comes from looking ahead as far as the depth setting (14 to start with; evaluations round odd numbers up). The depth reached so far is shown beside it. The bar stretches small leads so they can be seen, so go by the number for how big one is. Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0. What is found in later positions is passed back to the moves that led there, so it is still shown after an undo.
+A move the solver has no answer for yet shows an evaluation from -1 to 1: above 0 is good for X, below 0 is good for O. It comes from looking ahead as far as the depth setting (14 to start with; evaluations round odd numbers up). On the board, each number is highlighted in the color of the player it favors, stronger the further it is from 0. The depth reached so far is shown beside it. The bar stretches small leads so they can be seen, so go by the number for how big one is. Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0. What is found in later positions is passed back to the moves that led there, so it is still shown after an undo.
 
 ### Top left
 

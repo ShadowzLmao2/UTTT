@@ -222,6 +222,14 @@ def move_cursor(game: Game, at: Move | None, key: int) -> Move:
 board_picture: tuple[tuple, pygame.Surface] | None = None    # what it shows, and the picture
 
 
+def draw_tint(screen: pygame.Surface, area: pygame.Rect, color: Color, strength: float) -> None:
+    # A see-through rounded rectangle. A square root, so that small numbers still show.
+    tint: pygame.Surface = pygame.Surface(area.size, pygame.SRCALPHA)
+    pygame.draw.rect(tint, (*color, 40 + round(150 * math.sqrt(min(1.0, strength)))),
+                     tint.get_rect(), border_radius=px(5))
+    screen.blit(tint, area)
+
+
 def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = True, hints: bool = True) -> None:
     global PAPER, INK, FAINT, SCALE, CELL, GAP, BOARD, LEFT, TOP
     PAPER, INK, FAINT = THEMES[dark]
@@ -277,8 +285,14 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
             if known == -1 and value != -1:     # there is something better to play
                 pygame.draw.rect(screen, WARN, square.inflate(-px(6), -px(6)), px(2), border_radius=px(8))
             letter: pygame.Surface = get_font(px(20 if known is not None else 18)).render(
-                mark, True, WARN if known == -1 else INK)
-            screen.blit(letter, letter.get_rect(topleft=square.move(px(7), px(5)).topleft))
+                mark, True, INK)
+            spot: pygame.Rect = letter.get_rect(topleft=square.move(px(7), px(5)).topleft)
+            # A highlight in the colour of the player it favours (+ is X, - is O),
+            # stronger the further from 0. A proven win or loss is the strongest.
+            lead: float = for_x(float(known) if known is not None else guess, game.player)
+            if round(lead, 2) != 0:
+                draw_tint(screen, spot.inflate(px(6), px(2)), colors[0 if lead > 0 else 1], abs(lead))
+            screen.blit(letter, spot)
 
     # Title above the board: who won, or whose turn it is and where.
     if game.winner is not None:
