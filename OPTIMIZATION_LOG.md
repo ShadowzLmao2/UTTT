@@ -2,6 +2,17 @@
 
 Notes for later changes to `solve_game.py`. Newest first.
 
+## 2026-12-26: faster AI look-ahead (uttt.c, rate_moves.py), kept
+
+- `look()` keeps one table slot per position, so a shallower search's best move
+  is tried first, and searches later moves with a narrow window first.
+- `choose_move()` uses `best_moves()`, which drops a move once it is known to be
+  worse (`uttt_lookwindow`), after searching it at shallower depths.
+
+One turn at depth 14, before and after: empty board 42 -> 6.2 s, after 554
+12.6 -> 5.0 s, after 55419276 25 -> 6.9 s. Same values as before on 2000 random
+positions and same best moves on 600, both at depth 1-8. One Linux core.
+
 ## 2026-12-25: faster opening look-ahead (uttt.c, lookahead.py), kept
 
 `look()` now tries killer and history moves after the winning ones, and shares

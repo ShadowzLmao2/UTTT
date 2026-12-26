@@ -272,6 +272,25 @@ def install(sg) -> None:
             return value.value
 
         sg.fast_lookahead = lookahead
+
+        if hasattr(lib, "uttt_lookwindow"):
+            lib.uttt_lookwindow.argtypes = [ints, i, i, i, ints]
+
+            def lookwindow(game, depth: int, alpha: int, beta: int) -> int:
+                state = (i * 24)(*game.marks[0], *game.marks[1], *game.won, game.closed, game.player,
+                                 -1 if game.target is None else game.target,
+                                 -1 if game.winner is None else game.winner)
+                value, answer = i(), []
+                thread = threading.Thread(daemon=True, target=lambda: answer.append(
+                    lib.uttt_lookwindow(state, depth, alpha, beta, ctypes.byref(value))))
+                thread.start()
+                while thread.is_alive():
+                    thread.join(0.1)
+                if not answer or not answer[0]:
+                    raise MemoryError("no room for the table")
+                return value.value
+
+            sg.fast_lookwindow = lookwindow
     else:
         print("uttt.c has changed: run python build_solver.py to rebuild it.", file=sys.stderr)
 

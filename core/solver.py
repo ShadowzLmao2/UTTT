@@ -501,6 +501,7 @@ fast_shorten: Callable[..., tuple[list[Move] | None, bool]] | None = None   # se
 fast_progress: Callable[[], tuple[float, int]] | None = None            # set by build_solver: how far the C search is
 fast_candidates: Callable[..., list] | None = None      # set by build_solver, for find_hard_positions.py
 fast_lookahead: Callable[..., int] | None = None       # set by build_solver, for rate_moves.py
+fast_lookwindow: Callable[..., int] | None = None   # the same, exact only inside a window
 fast_think: "Callable | None" = None      # the computer player, see rate_moves.best_move()
 think_value: int = 0      # the rating from the last fast_think()
 build_solver.install(sys.modules[__name__])

@@ -169,6 +169,55 @@ def rate(game: Game, move: Move, depth: int, tables: list[Table]) -> tuple[tuple
     return answer
 
 
+def estimate(game: Game, depth: int, alpha: int, beta: int, table: Table) -> int:
+    # The evaluated search, only exact between alpha and beta.
+    if sg.fast_lookwindow:
+        return sg.fast_lookwindow(game, depth, alpha, beta)
+    return search(game, depth, alpha, beta, evaluate, table)
+
+
+def best_moves(game: Game, moves: list[Move], depth: int) -> tuple[tuple[int, int], list[Move]]:
+    # The highest key rate() would give, and the moves that have it. Much quicker
+    # than rating them all, as a worse move is dropped once it is known to be worse.
+    # Put likely good moves first, as then more can be dropped.
+    mover: int = game.player
+    tables: list[Table] = [{}, {}, {}]
+    top: tuple[int, int] = (-9, 0)
+    best: list[Move] = []
+    for move in moves:
+        game.play(*move)
+        worst, most = -WIN, WIN
+        if can_end(game, depth - 1):
+            bounds: list[int] = []
+            for table, unknown in zip(tables, (-WIN, WIN)):
+                value: int = -value_of(game, depth - 1, mover, unknown, table)
+                bounds.append(value - (value > NEAR) + (value < -NEAR))
+            worst, most = bounds
+        key: tuple[int, int] | None = None
+        if worst > NEAR:
+            key = (3, worst)
+        elif most < -NEAR:
+            key = (-3, most)
+        elif worst == most == 0:
+            key = (0, 0)
+        else:
+            kind: int = 1 if worst == 0 else -1 if most == 0 else 0
+            if kind >= top[0]:
+                # only a score at least matching the best so far needs to be exact
+                beta: int = 1 - top[1] if kind == top[0] and -NEAR < top[1] < NEAR else WIN
+                # shallower searches first, as they show the deeper one what to try
+                for d in range((depth - 1) % 2 or 2, depth - 1, 2):
+                    estimate(game, d, -WIN, WIN, tables[2])
+                score: int = -estimate(game, depth - 1, -WIN, beta, tables[2])
+                key = (kind, max(-NEAR, min(NEAR, score)))
+        game.undo()
+        if key is not None and key > top:
+            top, best = key, [move]
+        elif key == top:
+            best.append(move)
+    return top, best
+
+
 def different(game: Game) -> list[Move]:
     # The legal moves, leaving out rotated and mirrored copies of each other.
     found: dict[tuple, Move] = {}
@@ -193,13 +242,11 @@ def choose_move(game: Game, fixed: int | None = None,
             return answer[1]
         start = time.perf_counter()
     moves: list[Move] = different(game)
-    best: list[Move] = moves
+    best: list[Move] = []
     depth: int = 2 if fixed is None else 2 - fixed % 2     # ends exactly on `fixed`
     while len(moves) > 1:
-        tables: list[Table] = [{}, {}, {}]
-        keys: list[tuple[int, int]] = [rate(game, move, depth, tables)[0] for move in moves]
-        top: tuple[int, int] = max(keys)
-        best = [move for move, key in zip(moves, keys) if key == top]
+        # the best moves from the last depth go first
+        top, best = best_moves(game, sorted(moves, key=lambda move: move not in best), depth)
         if report and fixed:
             report(False, depth / fixed)
         # stop at a certain win, at the depth asked for, or (with none asked for)
@@ -208,6 +255,7 @@ def choose_move(game: Game, fixed: int | None = None,
         if top[0] == 3 or depth >= (fixed or 81) or (fixed is None and time.perf_counter() - start > limit):
             break
         depth += 2
+    best = [move for move in moves if move in best] or moves
     return random.choice(best)      # equally good moves: vary the games
 
 

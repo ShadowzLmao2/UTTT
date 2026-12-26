@@ -716,17 +716,21 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
         }
     u64 extra = (u64)depth << 2 | (unknown > 0 ? 2 : unknown < 0 ? 1 : 0);
     u64 hash = ((key[0] * 0x9E3779B97F4A7C15ULL ^ key[1]) * 0xC2B2AE3D27D4EB4FULL ^ key[2])
-               * 0x165667B19E3779F9ULL + extra * 0x27D4EB2F165667C5ULL;
+               * 0x165667B19E3779F9ULL + (extra & 3) * 0x27D4EB2F165667C5ULL;
     Ahead *e = &ahead[(hash ^ hash >> 29) & (AHEAD - 1)];
     int tag = (int)extra << 1 | mover;
     int low = -AHEAD_WIN, high = AHEAD_WIN, first = -1;
-    if (e->a == key[0] && e->b == key[1] && e->c == key[2] && (int)(e->packed >> 49) == tag) {
-        low = (int)(e->packed & 0x1FFFFF) - AHEAD_WIN;
-        high = (int)(e->packed >> 21 & 0x1FFFFF) - AHEAD_WIN;
+    // the same kind of search: the move is worth trying first at any depth, but
+    // the bounds only hold for the depth and side they were found with
+    if (e->a == key[0] && e->b == key[1] && e->c == key[2] && ((int)(e->packed >> 49) >> 1 & 3) == (int)(extra & 3)) {
         first = (int)(e->packed >> 42 & 127) - 1;
         if (first >= 0 && turn) first = turn_from[turn][first / 9] * 9 + turn_from[turn][first % 9];
-        if (low >= beta || low == high) return low;
-        if (high <= alpha) return high;
+        if ((int)(e->packed >> 49) == tag) {
+            low = (int)(e->packed & 0x1FFFFF) - AHEAD_WIN;
+            high = (int)(e->packed >> 21 & 0x1FFFFF) - AHEAD_WIN;
+            if (low >= beta || low == high) return low;
+            if (high <= alpha) return high;
+        }
     }
 
     int moves[81], count = 0, p = g->player;
@@ -753,9 +757,16 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
     for (int i = 0; i < n; i++) {
         Board next = *g;
         board_play(&next, order[i] / 9, order[i] % 9);
-        int value = -look(&next, depth - 1, -beta - (beta > AHEAD_NEAR) + (beta < -AHEAD_NEAR),
+        // After the first move, only ask whether a move beats the best so far,
+        // which is much quicker, and search it properly if it does.
+        int ceiling = i && depth > 2 && floor + 1 < beta ? floor + 1 : beta, value;
+        for (;;) {
+            value = -look(&next, depth - 1, -ceiling - (ceiling > AHEAD_NEAR) + (ceiling < -AHEAD_NEAR),
                           -floor - (floor > AHEAD_NEAR) + (floor < -AHEAD_NEAR), mover, unknown);
-        value -= (value > AHEAD_NEAR) - (value < -AHEAD_NEAR);
+            value -= (value > AHEAD_NEAR) - (value < -AHEAD_NEAR);
+            if (ceiling == beta || value < ceiling || value >= beta) break;
+            ceiling = beta;
+        }
         if (value > best) { best = value; best_move = order[i]; }
         if (value > floor) floor = value;
         if (floor >= beta) {
@@ -786,6 +797,18 @@ EXPORT int uttt_lookahead(const int *state, int depth, int mover, int unknown, i
     Board g;
     memcpy(&g, state, sizeof g);
     *value = look(&g, depth, -AHEAD_WIN, AHEAD_WIN, mover, unknown);
+    return 1;
+}
+
+// The same inside a window, for when only the best move is wanted: a value at
+// or below alpha, or at or above beta, is only a bound.
+EXPORT int uttt_lookwindow(const int *state, int depth, int alpha, int beta, int *value) {
+    init_tables();
+    init_turns();
+    if (!ahead && !(ahead = calloc(AHEAD, sizeof *ahead))) return 0;
+    Board g;
+    memcpy(&g, state, sizeof g);
+    *value = look(&g, depth, alpha, beta, 0, 0);
     return 1;
 }
 

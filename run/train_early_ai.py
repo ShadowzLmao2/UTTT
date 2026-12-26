@@ -281,7 +281,7 @@ def train(args, pool, pressed, weights: Weights, games: int) -> None:
             since += 1
             if time.time() - reported >= 1:       # redrawn in place
                 find_hard_positions.show([
-                    f"{games:,} games, {since / (time.time() - reported):.0f}/sec. "
+                    f"{games:,} games, {since / (time.time() - reported):.0f}/s. "
                     f"X {results[1]}, draw {results[0]}, O {results[-1]}. "
                     f"Guess error {sum(errors) / len(errors):.3f}.", "Q to stop."])
                 reported, since = time.time(), 0
