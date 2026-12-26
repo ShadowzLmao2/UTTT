@@ -316,13 +316,13 @@ def verdict(whole: float, typical: float) -> str:
     # What a result means. Searching fewer positions is better, and weights are
     # only kept if they do on both measures.
     if whole < 1 and typical < 1:
-        return "GOOD: fewer positions searched on both measures"
+        return "GOOD: fewer positions searched on both"
     if whole > 1 and typical > 1:
-        return "BAD: more positions searched on both measures"
+        return "BAD: more positions searched on both"
     if whole < 1:
-        return "NOT GOOD ENOUGH: better in total, but not on a typical position"
+        return "NOT ENOUGH in total, but not on typical positions"
     if typical < 1:
-        return "NOT GOOD ENOUGH: better on a typical position, but not in total"
+        return "NOT ENOUGH on typical positions, but not in total"
     return "NO BETTER than your current weights"
 
 
@@ -331,12 +331,12 @@ def improvement(before: list, now: list) -> str:
     if before == now:
         return "no change"
     whole, typical = compare(before, now)
-    return f"{percent(whole)} positions searched in total, {percent(typical)} on a typical position"
+    return f"{percent(whole)} positions searched in total, {percent(typical)} on typical positions"
 
 
 def show_progress(hand_made: list, start: list, now: list) -> None:
     say(f"    Improvement this session: {improvement(start, now)}")
-    say(f"    Improvement in total:     {improvement(hand_made, now)}  (against no training)")
+    say(f"    Improvement in total:     {improvement(hand_made, now)}  (vs. no training)")
 
 
 def load_history() -> tuple[dict, "array.array"]:
@@ -484,7 +484,7 @@ def train(args, team: Team, watch: Watch) -> None:
             after = after + measure(team, [candidate], picking[cut:], watch, "testing", best_results[cut:])[0]
         whole, typical = compare(best_results, after)
         say(f"Round {number_of_round} ({done:,} positions, {STEPS[pick]:.0%} of the change): {percent(whole)} searched in total, "
-            f"{percent(typical)} on a typical position than weights.bin")
+            f"{percent(typical)} on typical positions")
         if whole < 1 and typical < 1:       # check it on positions it wasn't picked on
             final = positions(random.SystemRandom().randrange(1 << 62), args.tests * 2, 34, 40)
             old, new = measure(team, [best, candidate], final, watch, "new positions")
