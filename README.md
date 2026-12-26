@@ -37,7 +37,7 @@ Run all commands from the `run` folder. You need Python 3.10 or newer.
 ```sh
 pip install pygame                                 # for the window
 winget install BrechtSanders.WinLibs.POSIX.UCRT    # Windows, if you don't have gcc
-python fast_solve.py                                    # build the C solver
+python build_solver.py                                    # build the C solver
 ```
 
 The solver runs without building, but it is much faster built.
@@ -49,12 +49,12 @@ The solver runs without building, but it is much faster built.
 | Command | What it does |
 |---|---|
 | `python gui.py` | Window with solver hints |
-| `python main.py` | Two players in the terminal |
-| `python main.py --ai o` | You are X, the AI is O |
-| `python main.py --ai x` | The AI is X, you are O |
-| `python main.py --ai both` | The AI plays itself |
-| `python main.py --ai both --depth 8` | The AI looks exactly 8 moves ahead |
-| `python main.py --3x3` | Ordinary 3x3 tic-tac-toe |
+| `python play_terminal.py` | Two players in the terminal |
+| `python play_terminal.py --ai o` | You are X, the AI is O |
+| `python play_terminal.py --ai x` | The AI is X, you are O |
+| `python play_terminal.py --ai both` | The AI plays itself |
+| `python play_terminal.py --ai both --depth 8` | The AI looks exactly 8 moves ahead |
+| `python play_terminal.py --3x3` | Ordinary 3x3 tic-tac-toe |
 
 Without `--depth`, the AI decides how far to look based on how long it takes. Press Ctrl+C to stop a game.
 
@@ -100,7 +100,7 @@ The buttons on the right are for playing. The settings screen (Esc) has the comp
 
 ### Evaluations
 
-A move the solver has no answer for yet shows an evaluation from -1 to 1: above 0 is good for X, below 0 is good for O. It comes from looking ahead as far as the depth setting (14 to start with; evaluations round odd numbers up). On the board, each number is highlighted in the color of the player it favors, stronger the further it is from 0. The depth reached so far is shown beside it. The bar stretches small leads so they can be seen, so go by the number for how big one is. Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0. What is found in later positions is passed back to the moves that led there, so it is still shown after an undo.
+A move the solver has no answer for yet shows an evaluation from -1 to 1: above 0 is good for X, below 0 is good for O. It comes from looking ahead as far as the depth setting (14 to start with; evaluations round odd numbers up). On the board, each number is written in the color of the player it favors, stronger the further it is from 0. The depth reached so far is shown beside it. The bar stretches small leads so they can be seen, so go by the number for how big one is. Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0. What is found in later positions is passed back to the moves that led there, so it is still shown after an undo.
 
 ### Top left
 
@@ -116,7 +116,7 @@ With top left on, only one of each set of rotated or mirrored moves is highlight
 
 The solver first checks every move for a win, so wins show early. A move that is not one says "No Win" until it is known to be a draw or a loss.
 
-The GUI keeps checking the other moves after it finds a win. To stop at the first win, set `stop_at_win = True` in `config.py`.
+The GUI keeps checking the other moves after it finds a win. To stop at the first win, set `stop_at_win = True` in `core/config.py`.
 
 ## Saving results
 
@@ -124,7 +124,7 @@ The GUI remembers solved results while it is open. Rotated and mirrored position
 
 ### On your device
 
-Saving is on by default (`save_evaluations` in `config.py`). Proven results, and the estimates (in `estimates.pkl.gz`), are written about once a minute and when you close the window.
+Saving is on by default (`save_evaluations` in `core/config.py`). Proven results, and the estimates (in `estimates.pkl.gz`), are written about once a minute and when you close the window.
 
 ### On GitHub
 
@@ -133,7 +133,7 @@ Each session's new results are uploaded as a new file, then removed from your de
 1. Create a separate private repository with a README in it.
 2. Create a fine-grained token for only that repository, with **Contents: Read and write**.
 3. Run `setx GITHUB_TOKEN "your-token"` (Windows), then open a new terminal.
-4. Set `github_evaluations = "yourname/repository"` in `config.py`.
+4. Set `github_evaluations = "yourname/repository"` in `core/config.py`.
 
 Never put the token in a file in a repository. If an upload fails, the results stay on your device and are uploaded later.
 
@@ -142,17 +142,17 @@ Never put the token in a file in a repository. If an upload fails, the results s
 ### Solve a position
 
 ```sh
-python analyze.py              # enter a position code, or b to type in a board
-python analyze.py --cores 6    # choose how many CPU cores
-python main.py --solve         # same as analyze.py
+python solve_position.py              # enter a position code, or b to type in a board
+python solve_position.py --cores 6    # choose how many CPU cores
+python play_terminal.py --solve         # same as solve_position.py
 ```
 
 ### Look a few moves ahead
 
 ```sh
-python lookahead.py                   # rate every move from the start, 10 moves ahead
-python lookahead.py CODE              # from a position code
-python lookahead.py CODE --depth 12   # look further (much slower)
+python rate_moves.py                   # rate every move from the start, 10 moves ahead
+python rate_moves.py CODE              # from a position code
+python rate_moves.py CODE --depth 12   # look further (much slower)
 ```
 
 Each player's turn counts as one move. `WIN in N`, `LOSS in N` and `DRAW` are certain with best play. A number is only an estimate, where above 0 favors the player moving. Mirrored and rotated moves are listed once.
@@ -160,10 +160,10 @@ Each player's turn counts as one move. `WIN in N`, `LOSS in N` and `DRAW` are ce
 ### Build a table of best moves
 
 ```sh
-python prove.py                  # start or carry on from the empty board
-python prove.py --from CODE      # work on one position
-python prove.py --lookup CODE    # show the stored move
-python prove.py --leaf 36        # open squares at which the exact solver takes over
+python build_table.py                  # start or carry on from the empty board
+python build_table.py --from CODE      # work on one position
+python build_table.py --lookup CODE    # show the stored move
+python build_table.py --leaf 36        # open squares at which the exact solver takes over
 ```
 
 ### Test and time the solver
@@ -177,24 +177,24 @@ python benchmark.py --seed 2                  # different random games
 python benchmark.py --warmup 5                # warm up for longer (0 turns it off)
 ```
 
-Press Q to stop a solve in `analyze.py`, the record search or a retest, or to stop `prove.py`. Use Ctrl+C to stop `lookahead.py` and `benchmark.py`.
+Press Q to stop a solve in `solve_position.py`, the record search or a retest, or to stop `build_table.py`. Use Ctrl+C to stop `rate_moves.py` and `benchmark.py`.
 
 ## Records
 
 ### Find hard positions
 
 ```sh
-python hardest_pos.py 30                  # search until you press Q (N finishes up and moves on; N again skips)
-python hardest_pos.py 30 --time 600       # stop after 10 minutes
-python hardest_pos.py 30 --tries 1000     # stop after solving 1000 positions
-python hardest_pos.py 30 --cores 6        # choose how many CPU cores
-python hardest_pos.py 30 --start CODE     # build on a position of your choice
-python hardest_pos.py 30 --no-shorten     # do not shorten new record codes (on by default)
-python hardest_pos.py 2-81 --time 60      # 60 seconds per number, then start over
-python hardest_pos.py 40-30 --tries 500   # count down
-python hardest_pos.py 36,38,20-25 --time 600 --tries 1000   # whichever limit comes first
-python hardest_pos.py 9-45 --time 600 --split 3             # three numbers at once, sharing the cores
-python hardest_pos.py                     # carry on where you stopped
+python find_hard_positions.py 30                  # search until you press Q (N finishes up and moves on; N again skips)
+python find_hard_positions.py 30 --time 600       # stop after 10 minutes
+python find_hard_positions.py 30 --tries 1000     # stop after solving 1000 positions
+python find_hard_positions.py 30 --cores 6        # choose how many CPU cores
+python find_hard_positions.py 30 --start CODE     # build on a position of your choice
+python find_hard_positions.py 30 --no-shorten     # do not shorten new record codes (on by default)
+python find_hard_positions.py 2-81 --time 60      # 60 seconds per number, then start over
+python find_hard_positions.py 40-30 --tries 500   # count down
+python find_hard_positions.py 36,38,20-25 --time 600 --tries 1000   # whichever limit comes first
+python find_hard_positions.py 9-45 --time 600 --split 3             # three numbers at once, sharing the cores
+python find_hard_positions.py                     # carry on where you stopped
 ```
 
 The number is how many squares are open. Add `--restart` to start a list of numbers from the beginning again. Progress is saved in `hardest_pos_progress.txt`.
@@ -212,20 +212,20 @@ It is worked out from counts of the solver's work instead of a stopwatch, so it 
 - The speed of each version of the code is measured once and saved in `hardest_pos_speed.txt`. Close other programs while it measures.
 - Copy that file with the code so another computer gives the same scores. Both computers need the C solver built.
 - For the same position, a lower score means better code. Differences of a few percent between versions are not reliable.
-- After changing `uttt.c`, run `python fast_solve.py` before measuring anything.
+- After changing `uttt.c`, run `python build_solver.py` before measuring anything.
 
 ### Retest
 
 ```sh
-python retest.py                 # solve every record again
-python retest.py 25 27 30        # only these numbers of open squares
-python retest.py 9-20            # a range
-python retest.py 40-30           # a range backwards
-python retest.py 9-20 30,35      # ranges and numbers together
-python retest.py --back          # look for harder records
-python retest.py --back 9-28     # the same, for a range
-python retest.py --fill          # improve outlier records
-python retest.py --fill 20-35 --time 300   # a range, up to 300 s on each
+python retest_records.py                 # solve every record again
+python retest_records.py 25 27 30        # only these numbers of open squares
+python retest_records.py 9-20            # a range
+python retest_records.py 40-30           # a range backwards
+python retest_records.py 9-20 30,35      # ranges and numbers together
+python retest_records.py --back          # look for harder records
+python retest_records.py --back 9-28     # the same, for a range
+python retest_records.py --fill          # improve outlier records
+python retest_records.py --fill 20-35 --time 300   # a range, up to 300 s on each
 ```
 
 Retesting **overwrites** each record's time and score, even if the new time is shorter. Copy the records file first to keep the old values.
@@ -237,36 +237,36 @@ With `--fill`, an outlier is a record with a lower score than one with fewer ope
 ### Shorten codes
 
 ```sh
-python retest.py --shorten CODE               # find a shorter code for a position
-python retest.py --shorten                    # shorten all record codes
-python retest.py --shorten CODE --time 120    # search longer (default 60 s per code)
+python retest_records.py --shorten CODE               # find a shorter code for a position
+python retest_records.py --shorten                    # shorten all record codes
+python retest_records.py --shorten CODE --time 120    # search longer (default 60 s per code)
 ```
 
 ## Slowest positions
 
 `slow_pos.txt` keeps up to 3 of the slowest positions for each number of open squares, with the time, CPU cores used and code. A new one needs at least 1 second.
 
-- `analyze.py` adds a position that takes that long to solve.
+- `solve_position.py` adds a position that takes that long to solve.
 - `benchmark.py` times the saved positions again, and adds slow random ones. It only updates the file when using 1 core.
 
 These are ranked by measured time, so unlike the score they depend on the computer and vary between runs.
 
 ## Openings
 
-`lookahead.py --openings` has the AI rate every opening up to 5 moves (mirrored ones once).
+`rate_moves.py --openings` has the AI rate every opening up to 5 moves (mirrored ones once).
 
 ```sh
-python lookahead.py --openings                # 5 moves, searching 12 moves past them
-python lookahead.py --openings --depth 14     # better ratings, much slower
-python lookahead.py --openings --moves 3      # quick
-python lookahead.py --openings --cores 4      # how many CPU cores to use
+python rate_moves.py --openings                # 5 moves, searching 12 moves past them
+python rate_moves.py --openings --depth 14     # better ratings, much slower
+python rate_moves.py --openings --moves 3      # quick
+python rate_moves.py --openings --cores 4      # how many CPU cores to use
 ```
 
 Press Q to stop. Finished searches are kept in `openings_search.txt`, so the next run at the same depth carries on. Ratings go to `openings.txt`. They are the AI's estimates, not proof. Where a search proves that a side loses, the opening is written to `openings_losses.txt` straight away and never searched again.
 
 ## Settings
 
-All of these are in `config.py`.
+All of these are in `core/config.py`.
 
 `ai_openings` makes the GUI's AI follow openings. Each is a line of moves from the start of the game, for both players, in the [notation](#notation) below:
 
@@ -330,17 +330,17 @@ Possible positions after each turn. Positions that match after rotating, flippin
 | File | What it holds |
 |---|---|
 | `core/game.py` | Rules of the game |
-| `core/solve_game.py` | The exact solver, also on several CPU cores |
+| `core/solver.py` | The exact solver, also on several CPU cores |
 | `core/uttt.c` | The same search in C |
-| `run/fast_solve.py` | Build and use the C solver |
+| `run/build_solver.py` | Build and use the C solver |
 | `run/gui.py` | The window, and saving its results |
-| `run/main.py` | Terminal games |
-| `run/analyze.py` | Solve one position, and keep the slowest ones |
-| `run/lookahead.py` | Rate moves a few turns ahead, and rate openings |
-| `run/prove.py` | Build a table of best moves |
-| `run/hardest_pos.py`, `run/retest.py` | Records, and shortening their codes |
+| `run/play_terminal.py` | Terminal games |
+| `run/solve_position.py` | Solve one position, and keep the slowest ones |
+| `run/rate_moves.py` | Rate moves a few turns ahead, and rate openings |
+| `run/build_table.py` | Build a table of best moves |
+| `run/find_hard_positions.py`, `run/retest_records.py` | Records, and shortening their codes |
 | `run/benchmark.py` | Timing and correctness tests |
-| `run/train_weights.py`, `run/early_ai.py` | Training |
-| `run/config.py` | Settings |
+| `run/train_weights.py`, `run/train_early_ai.py` | Training |
+| `core/config.py` | Settings |
 | `OPTIMIZATION_LOG.md` | Notes on past speed changes |
 

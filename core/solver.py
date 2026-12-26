@@ -520,7 +520,8 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from collections.abc import Callable
 from multiprocessing.pool import Pool
 from multiprocessing.sharedctypes import Synchronized
-sg = sys.modules[__name__]      # what follows calls the solver above as sg
+from typing import Any
+sg: Any = sys.modules[__name__]      # what follows calls the solver above as sg
 
 _ready: "Synchronized"  # set by _get_pool()
 

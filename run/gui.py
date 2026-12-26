@@ -225,12 +225,11 @@ def move_cursor(game: Game, at: Move | None, key: int) -> Move:
 board_picture: tuple[tuple, pygame.Surface] | None = None    # what it shows, and the picture
 
 
-def draw_tint(screen: pygame.Surface, area: pygame.Rect, color: Color, strength: float) -> None:
-    # A see-through rounded rectangle. A square root, so that small numbers still show.
-    tint: pygame.Surface = pygame.Surface(area.size, pygame.SRCALPHA)
-    pygame.draw.rect(tint, (*color, 40 + round(150 * math.sqrt(min(1.0, strength)))),
-                     tint.get_rect(), border_radius=px(5))
-    screen.blit(tint, area)
+def tinted(color: Color, strength: float) -> Color:
+    # Text colour between the usual one and `color`: closer to `color` the stronger.
+    share: float = 0.35 + 0.65 * math.sqrt(min(1.0, strength))
+    red, green, blue = (round(ink + (end - ink) * share) for ink, end in zip(INK, color))
+    return red, green, blue
 
 
 def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = True, hints: bool = True) -> None:
@@ -278,8 +277,9 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
             square: pygame.Rect = cell_rect(*move)
             known: int | None = results.get(move)
             mark: str
+            guess: float | None = None
             if known is None:
-                guess: float | None = estimate_of(game, move)
+                guess = estimate_of(game, move)
                 if guess is None:
                     continue
                 mark = number(for_x(guess, game.player))
@@ -287,15 +287,12 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
                 mark = "Loss" if known == -1 else LABELS[known][0]
             if known == -1 and value != -1:     # there is something better to play
                 pygame.draw.rect(screen, WARN, square.inflate(-px(6), -px(6)), px(2), border_radius=px(8))
-            letter: pygame.Surface = get_font(px(20 if known is not None else 18)).render(
-                mark, True, INK)
-            spot: pygame.Rect = letter.get_rect(topleft=square.move(px(7), px(5)).topleft)
-            # A highlight in the colour of the player it favours (+ is X, - is O),
-            # stronger the further from 0. A proven win or loss is the strongest.
-            lead: float = for_x(float(known) if known is not None else guess, game.player)
-            if round(lead, 2) != 0:
-                draw_tint(screen, spot.inflate(px(6), px(2)), colors[0 if lead > 0 else 1], abs(lead))
-            screen.blit(letter, spot)
+            # In the colour of the player it favours (+ is X, - is O), stronger the
+            # further from 0. A proven win or loss is the strongest.
+            lead: float = for_x(float(known) if known is not None else guess or 0.0, game.player)
+            color: Color = INK if round(lead, 2) == 0 else tinted(colors[0 if lead > 0 else 1], abs(lead))
+            letter: pygame.Surface = get_font(px(20 if known is not None else 18)).render(mark, True, color)
+            screen.blit(letter, square.move(px(7), px(5)).topleft)
 
     # Title above the board: who won, or whose turn it is and where.
     if game.winner is not None:
@@ -870,7 +867,7 @@ def evaluation(game: Game) -> float | None:
     values: list[float | None] = [move_score(game, move) for move in view_moves(game)]
     if not values or None in values:    # a few proven losses don't make the position lost
         return earlier
-    return max(values)
+    return max(value for value in values if value is not None)
 
 
 def draw_gear(screen: pygame.Surface, centre: tuple[int, int], radius: int, color: Color) -> None:
@@ -998,7 +995,10 @@ def draw_settings(screen: pygame.Surface, game: Game, blind: bool, dark: bool, h
             for i, part in enumerate(parts):
                 cap: pygame.Rect = pygame.Rect(box.x + px(212) + i * (wide + px(4)), y + px(2), wide, px(23))
                 pygame.draw.rect(screen, FAINT, cap, px(1), border_radius=px(5))
-                keys: pygame.Surface = get_font(px(20)).render(part, True, INK)
+                font: pygame.font.Font = get_font(px(20))
+                if part == "I":     # one with bars top and bottom, so it isn't read as an l
+                    font = pygame.font.SysFont("consolas,couriernew,dejavusansmono", round(px(20) * 0.75))
+                keys: pygame.Surface = font.render(part, True, INK)
                 screen.blit(keys, keys.get_rect(center=cap.center))
 
     def row(name: str, shortcut: str, key: int, state: str, on: bool = False) -> None:

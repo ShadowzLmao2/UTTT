@@ -259,3 +259,30 @@ One run of each training range, 50 s of training from the current weights, 300
 new positions at 34-40 open, total work after/before at full step:
 30-35: 1.038 (2300 positions), 34-40: 1.047 (300), 26-31: 1.018 (12300).
 None beat weights.bin, so the default range is unchanged.
+
+## 2026-12-26: files renamed
+
+solve_game -> solver, fast_solve -> build_solver, analyze -> solve_position,
+main -> play_terminal, gui -> play_window, lookahead -> rate_moves,
+prove -> build_table, hardest_pos -> find_hard_positions,
+retest -> retest_records, early_ai -> train_early_ai (all .py). Entries above
+use the old names. Data and text files keep their names.
+
+## 2026-12-26: trainer output and explanation (no training change)
+
+train_weights.py: status line redraws in place, one table row per round.
+train_early_ai.py: same live status line; header and start message say how it
+works and what it saves. Both use show() from find_hard_positions.py.
+
+## 2026-12-26: play_window.py renamed back to gui.py
+
+Also cleared two editor type warnings, and the "I" key label uses a font with
+bars on the I.
+
+## 2026-12-26: config.py moved to core
+
+It was the only file in run that is not run on its own.
+
+## 2026-12-26: board numbers are coloured text
+
+Replaced the highlight behind each number with a font colour.

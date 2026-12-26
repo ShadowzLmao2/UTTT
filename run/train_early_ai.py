@@ -6,11 +6,20 @@
 #     python train_early_ai.py simulate 20            play 20 games, then solve each one
 #     python train_early_ai.py test                   how much better than simple players is it?
 #
-# What it learns: a number for every way one small board can look (and for how the
-# big board looks). Added up, they guess who will win. It plays the move with the
-# best guess, and after each game every position in it is nudged towards the
-# solver's answer. What it has learned is saved in early_ai_weights.xz, and
-# training carries on from there. Needs the C solver: run python build_solver.py once.
+# How it works: a position is described by how each open small board looks (the
+# board you must play on is counted again), how the big board looks, and which
+# board is next. Each of those has its own number, the "weight". Added up, the
+# weights guess who will win, from -1 (the player to move loses) to 1 (wins).
+# In each training game the AI plays both sides until 36 squares are open, mostly
+# picking the move with the best guess (15% of moves are random, to see new
+# games). The exact solver then says who wins from there, and the weights of
+# every position in the game (and its mirror images) are nudged towards that.
+#
+# What it saves: data/early_ai_weights.xz, holding the number of games learned
+# from and the weights. No games or positions are stored. Only training changes
+# it: it is saved about once a minute and when you stop, and the next run carries
+# on from it. Move or delete the file to start over.
+# Needs the C solver: run python build_solver.py once.
 #
 # Each core plays, solves and learns from its own games, all changing one shared
 # set of weights. --cores sets how many to use (all of them unless you say).
@@ -34,6 +43,7 @@ from typing import Any
 import rate_moves
 import solver as sg
 from game import FULL, Game, Move
+import find_hard_positions
 from find_hard_positions import keyboard
 from build_solver import DATA
 
@@ -43,6 +53,7 @@ KIND = (0, 1, 0, 1, 2, 1, 0, 1, 0)  # corner, edge or centre board
 BIG = 4 * PATTERNS                  # where each group of weights starts
 TARGET = BIG + 4 ** 9
 SIZE = TARGET + 10                  # one for each target board, and one for "any"
+CHECK_GAMES = 100                   # games against each simple player, at the start and end
 RATE = 0.1                          # how far one position moves the guess
 Weights = Any       # a list, or the block shared by the cores
 EXPLORE = 0.15                      # share of random moves while training, to see new games
@@ -228,7 +239,24 @@ def run_games(pool, args, kind: str, count: float, explore: float, stop):
             yield job.get()
 
 
+def stats(args, pool, pressed, weights: Weights, games: int, label: str) -> None:
+    # Games learned from, and the score against two simple players. The games are
+    # seeded the same way every time, and nothing is learned from them.
+    print(f"{label}: {games:,} games learned from. Testing (Q skips)...", flush=True)
+    scores: list[str] = []
+    for name, kind in (("random moves", "random"), ("lookahead's guess", "lookahead")):
+        tally: collections.Counter = collections.Counter()
+        for _, result, _, side in run_games(pool, args, kind, CHECK_GAMES, args.random, pressed):
+            tally[result if side == 0 else -result] += 1
+        if sum(tally.values()) < CHECK_GAMES:
+            print("    Test skipped.", flush=True)
+            return
+        scores.append(f"{(tally[1] + tally[0] / 2) / CHECK_GAMES:.0%} against {name}")
+    print(f"    Score: {', '.join(scores)} (50% is even).", flush=True)
+
+
 def train(args, pool, pressed, weights: Weights, games: int) -> None:
+    stats(args, pool, pressed, weights, games, "Start")
     end = time.time() + args.limit if args.limit else math.inf
     stopped = False
 
@@ -237,7 +265,10 @@ def train(args, pool, pressed, weights: Weights, games: int) -> None:
         stopped = stopped or pressed() or time.time() >= end
         return stopped
 
-    print(f"Training from {games:,} games on {args.cores} cores. Q stops.", flush=True)
+    print(f"Training from {games:,} games on {args.cores} cores.")
+    print("Guess error: lower is better.")
+    print(f"Plays to {args.open} open squares, asks the solver who wins, then adjusts its weights.")
+    print(f"Saves only those weights and the game count, to {FILE}", flush=True)
     results: collections.Counter = collections.Counter()
     errors: list[float] = []
     saved = reported = time.time()
@@ -248,19 +279,24 @@ def train(args, pool, pressed, weights: Weights, games: int) -> None:
             results[result] += 1
             games += 1
             since += 1
-            if time.time() - reported >= 10:
-                print(f"{games:,} games ({since / (time.time() - reported):.0f} a second). "
-                      f"Lately: X {results[1]}, draw {results[0]}, O {results[-1]}. "
-                      f"Guess error {sum(errors) / len(errors):.3f} (lower is better)", flush=True)
+            if time.time() - reported >= 1:       # redrawn in place
+                find_hard_positions.show([
+                    f"{games:,} games, {since / (time.time() - reported):.0f}/sec. "
+                    f"X {results[1]}, draw {results[0]}, O {results[-1]}. "
+                    f"Guess error {sum(errors) / len(errors):.3f}.", "Q to stop."])
                 reported, since = time.time(), 0
                 results.clear()
                 errors.clear()
             if time.time() - saved >= 60:
                 saved = time.time()
                 save(weights, games)
+    except KeyboardInterrupt:       # Ctrl+C ends training like Q does
+        pass
     finally:
         save(weights, games)
-        print(f"Saved after {games:,} games.")
+        find_hard_positions.show([])
+        print(f"Saved the weights after {games:,} games.")
+    stats(args, pool, pressed, weights, games, "End")
 
 
 def simulate(args, pool, pressed, weights: Weights, games: int) -> None:
