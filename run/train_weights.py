@@ -37,7 +37,6 @@
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
-sys.dont_write_bytecode = True  # no __pycache__ folders
 import argparse
 import array
 import ctypes

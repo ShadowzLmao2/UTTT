@@ -26,7 +26,6 @@
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
-sys.dont_write_bytecode = True  # no __pycache__ folders
 import argparse
 import array
 import collections
@@ -181,7 +180,8 @@ def play_task(kind: str, number: int, seed: int, explore: float, open_squares: i
 
 def learn(weights: Weights, moves: list[Move], result: int) -> float:
     # Nudge every position of the game towards the result. Returns how far off the
-    # guesses were (0 is perfect).
+    # guesses were on average, in percent of a game point (a win is 1 point, a draw
+    # half): 0 is perfect, and always guessing "draw" is off by up to 50.
     game, error, count = Game(), 0.0, 0
     for move in moves:
         game.play(*move)
@@ -189,7 +189,7 @@ def learn(weights: Weights, moves: list[Move], result: int) -> float:
             break
         wanted = result if game.player == 0 else -result
         value = guess(weights, game)
-        error += (wanted - value) ** 2
+        error += abs(wanted - value) * 50     # -1..1 to 0..100%
         count += 1
         step = RATE * (wanted - value) * (1 - value * value)
         for turn in range(8):       # turned and mirrored boards teach the same thing
@@ -266,7 +266,7 @@ def train(args, pool, pressed, weights: Weights, games: int) -> None:
         return stopped
 
     print(f"Training from {games:,} games on {args.cores} cores.")
-    print("Guess error: lower is better.")
+    print("Guesses off by: average miss in the expected score (win 100%, draw 50%, loss 0%). Lower is better.")
     print(f"Plays to {args.open} open squares, asks the solver who wins, then adjusts its weights.")
     print(f"Saves only those weights and the game count, to {FILE}", flush=True)
     results: collections.Counter = collections.Counter()
@@ -283,7 +283,7 @@ def train(args, pool, pressed, weights: Weights, games: int) -> None:
                 find_hard_positions.show([
                     f"{games:,} games, {since / (time.time() - reported):.0f}/s. "
                     f"X {results[1]}, draw {results[0]}, O {results[-1]}. "
-                    f"Guess error {sum(errors) / len(errors):.3f}.", "Q to stop."])
+                    f"Guesses off by {sum(errors) / len(errors):.1f}%.", "Q to stop."])
                 reported, since = time.time(), 0
                 results.clear()
                 errors.clear()

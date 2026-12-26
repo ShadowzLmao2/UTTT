@@ -25,7 +25,6 @@
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
-sys.dont_write_bytecode = True  # no __pycache__ folders
 
 import argparse
 import itertools
@@ -99,7 +98,7 @@ def retest_records(only: list[int] | None = None) -> None:
         return
 
     print("Press Q to stop.")
-    print("open    saved s      now s   difference   change         score", flush=True)
+    print("open    saved s      now s   difference   change    score (us)", flush=True)
     plain_check_in: Callable[[], None] = sg.check_in
     saved_total: float = 0.0
     now_total: float = 0.0
@@ -324,7 +323,7 @@ def search_back(only: list[int] | None = None) -> None:
                     held: list[str] | None = load_records().get(opened)
                     beats: bool = not held or len(held) < 4 or score > int(held[3])
                     longer: str = f", longer than the {number} open one" if seconds > float(row[1]) else ""
-                    print(f"  {opened:>2} open  {timing(seconds):>9} s  score {score:>13,}{longer}"
+                    print(f"  {opened:>2} open  {timing(seconds):>9} s  score {score:>13,} us{longer}"
                           f"{'  NEW RECORD' if beats else ''}", flush=True)
                     save_record(opened, seconds, code, score)   # keeps the two highest scores
                     saved += beats
@@ -413,7 +412,7 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
                     continue
                 held: list[str] | None = records.get(number)
                 own: int = int(held[3]) if held and len(held) > 3 else 0
-                print(f"{number} open is an outlier: score {own:,}, but fewer open squares reach {above:,}", flush=True)
+                print(f"{number} open is an outlier: score {own:,} us, but fewer open squares reach {above:,} us", flush=True)
                 sources: list[int] = sorted((n for n, row in records.items()
                                              if n < number and len(row) > 3 and int(row[3]) > own), reverse=True)[:3]
                 solved: int = 0
@@ -436,7 +435,7 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
                             own = score
                             saved += 1
                             save_record(number, seconds, code, score)
-                            print(f"  from {source} open: {timing(seconds)} s  score {score:,}  NEW RECORD", flush=True)
+                            print(f"  from {source} open: {timing(seconds)} s  score {score:,} us  NEW RECORD", flush=True)
                         if own >= above or solved >= tries:
                             break
                     if own >= above or solved >= tries:
@@ -475,7 +474,7 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
                             save_record(number, seconds, code, score)
                             parents.append(moves)
                             show_bar("")
-                            print(f"  by changing moves: {timing(seconds)} s  score {score:,}  NEW RECORD", flush=True)
+                            print(f"  by changing moves: {timing(seconds)} s  score {score:,} us  NEW RECORD", flush=True)
                         if time.monotonic() - shown >= 0.5:
                             shown = time.monotonic()
                             show_bar(f"{number} open: {solved:,} solved, {shown - began:.0f} of {limit:g} s")

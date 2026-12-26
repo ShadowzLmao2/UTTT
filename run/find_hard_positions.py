@@ -35,7 +35,6 @@
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
-sys.dont_write_bytecode = True  # no __pycache__ folders
 import argparse
 import ctypes
 import hashlib
@@ -419,7 +418,7 @@ def load_records(path: str = RECORDS) -> dict[int, list[str]]:
                 if "code" in parts:
                     score_first = parts[-1] == "code"
                 for name, value in zip(parts, parts[1:]):
-                    if name == "work" and value != "code":      # the header: work <speed>
+                    if name in ("speed", "work") and value != "code":   # the header ("work" in older files)
                         used, counted = float(value), False
                     elif name == "score" and value != "code":   # the older score, from positions
                         used, counted = float(value), True
@@ -479,7 +478,9 @@ def save_record(empties: int, seconds: float, code: str, score: int) -> bool:
 def write_records(records: dict[int, list[str]], path: str = RECORDS) -> None:
     # Columns are lined up, with the code last because its length varies.
     with open(path + ".tmp", "w") as file:       # then swap, so a crash loses nothing
-        file.write(f"{'open':>4}  {'seconds':>9}  {f'work {factor()}':>13}  code\n")
+        # score_us: estimated solve time in microseconds on a standard computer.
+        # "speed" is this computer's factor, used to convert another computer's file.
+        file.write(f"{'open':>4}  {'seconds':>9}  {'score_us':>13}  speed {factor()}  code\n")
         for number in sorted(records):
             row: list[str] = records[number]
             score: str = f"{int(row[3]):,}" if len(row) > 3 else "-"
@@ -534,7 +535,7 @@ def keyboard() -> Iterator[Callable[[], bool]]:
 
 def describe(seconds: float, score: int | None = None) -> str:
     text: str = f"{timing(seconds)} s"
-    return text if score is None else f"{text}  score {score:,}"
+    return text if score is None else f"{text}  score {score:,} us"
 
 
 def eta(tried: int, tries: int, finished: list[float], cores: int, time_left: float) -> str:

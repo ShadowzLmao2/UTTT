@@ -20,7 +20,6 @@ import sys
 import time
 import urllib.error
 import urllib.request
-sys.dont_write_bytecode = True  # no __pycache__ folders
 import base64
 import copy
 import gzip
@@ -317,7 +316,7 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
     history_spots.clear()
     draw_panel(screen, game, colors, hints)
     if compact:     # one list at a time, chosen by the two tabs
-        for i, (tab, title) in enumerate((("moves", f"Moves for {'XO'[game.player]}"), ("history", "History"))):
+        for i, (tab, title) in enumerate((("moves", "Moves"), ("history", "History"))):
             spot: pygame.Rect = pygame.Rect(panel_left() + i * px(109), side_top() + px(210), px(105), px(28))
             draw_button(screen, spot, title, selected=list_tab == tab)
             page_spots.append((spot, tab, 0))
@@ -617,10 +616,10 @@ def draw_moves(screen: pygame.Surface, game: Game, colors: Palette, hints: bool,
         guess: float | None = guesses[move]
         return "..." if guess is None else number(for_x(guess, game.player))
 
-    top: int = area.y
-    if not compact:     # the compact layout has this on its tab
-        screen.blit(get_font(px(30)).render(f"Moves for {'XO'[game.player]}", True, INK), (area.x, top))
-        top += px(40)
+    spot: pygame.Rect = pygame.Rect(area.x, area.y, min(area.w, px(214)), px(30))
+    draw_button(screen, spot, f"AI Plays {'XO'[game.player]}", selected=ai_side in (game.player, BOTH))
+    button_spots.append((spot, AI_HERE_BUTTON, 0))
+    top: int = area.y + px(38)
     row_height: int = px(26)
     rows: int = max(1, (area.bottom - top - px(32)) // row_height)     # 32: the pager
     if position_key(game) != moves_seen:    # a new position starts at its best moves
@@ -806,6 +805,7 @@ def draw_history(screen: pygame.Surface, game: Game, colors: Palette, hints: boo
 
 settings_open: bool = False     # the settings screen, opened and closed with Esc
 QUIT_BUTTON: int = -1           # the "key" of the button that closes the program
+AI_HERE_BUTTON: int = -2        # the "key" of "AI Plays X" above the list of moves
 settings_box: pygame.Rect = pygame.Rect(0, 0, 0, 0)     # where the settings screen was drawn
 # where each button was drawn, its key, and the modifier keys it stands for
 button_spots: list[tuple[pygame.Rect, int, int]] = []
@@ -893,7 +893,7 @@ def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool)
     winner, _ = outcome(game)
     if winner is not None:      # a box in the winner's colour, or dark for a draw
         screen.blit(get_font(px(30)).render("Result", True, INK), (x, top))
-        box: pygame.Rect = pygame.Rect(x, top + px(38), px(214), px(58))
+        box: pygame.Rect = pygame.Rect(x, top + px(38), px(214), px(46 if compact else 58))   # ends above the buttons
         pygame.draw.rect(screen, INK if winner == -1 else colors[winner], box, border_radius=px(10))
         text: str = "Draw" if winner == -1 else f"{'XO'[winner]} wins"
         label: pygame.Surface = get_font(px(36)).render(text, True, PAPER)
@@ -1417,15 +1417,20 @@ def computer_move(game: Game, depth: int) -> Move:
     return choose_move(game, depth, report)
 
 
+THINKING_DELAY: float = 0.3     # quicker moves than this show no bar
+
+
 def draw_thinking(screen: pygame.Surface, colors: Palette, player: int, solving: bool,
                   fraction: float, seconds: float) -> None:
     # A bar between the title and the board while the computer thinks.
     width: int = BOARD * 3 + GAP * 2
     bar: pygame.Rect = pygame.Rect(LEFT, TOP - px(39), width, px(31))
     pygame.draw.rect(screen, PAPER, bar)
-    if solving:     # the solver can't say how far it is, so show its time limit
+    if fraction >= 1:       # it has a move, and is waiting to play it
+        text: str = f"AI checking its move, {seconds:.0f} s"
+    elif solving:   # the solver can't say how far it is, so show its time limit
         fraction = seconds / SOLVE_SECONDS
-        text: str = f"AI solving... {seconds:.0f} s"
+        text = f"AI solving... {seconds:.0f} s"
     else:
         text = f"AI thinking, {round(fraction * ai_depth)} of {ai_depth} moves ahead, {seconds:.0f} s"
     filled: pygame.Rect = pygame.Rect(bar.x, bar.y, round(width * min(1.0, fraction)), bar.h)
@@ -1845,6 +1850,26 @@ def main() -> None:
     held: Move | None = None    # the computer's move while the solver checks it
     held_for: tuple[PositionKey, int] | None = None     # the position it is for
     held_since: float = 0.0
+
+    def show() -> None:
+        # Draw the window and, while the computer is busy, its progress bar, then
+        # put both on screen at once.
+        nonlocal bar_at
+        draw(screen, game, blind, dark, hints)
+        bar_at = 0.0
+        show_bar()
+
+    def show_bar() -> None:
+        # Only the bar changes while it waits, so the rest is not drawn again.
+        nonlocal bar_at
+        if (opponent.job or held) and not settings_open and entry is None:
+            bar_at = time.monotonic()
+            seconds: float = bar_at - opponent.asked
+            if seconds >= THINKING_DELAY:
+                draw_thinking(screen, COLORS[blind, dark], game.player, bool(opponent.progress[0]),
+                              1.0 if held else opponent.progress[1], seconds)
+        pygame.display.flip()
+
     while True:
         # an opening from the config is played as written, without searching or checking
         booked: Move | None = opening_move(game, openings) if ai_turn(game, ai_side) else None
@@ -1869,8 +1894,7 @@ def main() -> None:
                 cursor = game.target, 4
         if changed:             # show the move before any solving starts
             carry(game)         # first, so the solver skips what is already known
-            draw(screen, game, blind, dark, hints)
-            pygame.display.flip()
+            show()
         new: bool = solver.update(game)
         if new or changed:
             remember(game)
@@ -1887,20 +1911,12 @@ def main() -> None:
             back_up(game)
         if evaluated:
             unsaved = True
-            draw(screen, game, blind, dark, hints)
-            pygame.display.flip()
-        if new:
-            draw(screen, game, blind, dark, hints)
-            pygame.display.flip()
-        if opponent.job and (changed or new or time.monotonic() - bar_at >= 0.1):
-            draw_thinking(screen, COLORS[blind, dark], game.player, bool(opponent.progress[0]),
-                          opponent.progress[1], time.monotonic() - opponent.asked)
-            pygame.display.flip()
-            bar_at = time.monotonic()
-        elif not opponent.job and bar_at:     # it has finished: clear the bar
-            draw(screen, game, blind, dark, hints)
-            pygame.display.flip()
-            bar_at = 0.0
+        # redraw for new results, to move the bar along, or to take it away
+        thinking: bool = bool(opponent.job or held)
+        if evaluated or new or (not thinking and bar_at):
+            show()
+        elif thinking and time.monotonic() - bar_at >= 0.1:
+            show_bar()
         # sleep until something happens, but keep checking on a running search
         busy: bool = bool(solver.jobs or opponent.job or held or evaluator.jobs)
         if busy:
@@ -1990,6 +2006,8 @@ def main() -> None:
                 game = Game()
                 game.auto_draw = auto
                 record.clear()
+            elif event.key == AI_HERE_BUTTON:   # the computer takes this side, or stops
+                ai_side = None if ai_side in (game.player, BOTH) else game.player
             elif event.key == pygame.K_i:      # off, then O, then X, then both
                 ai_side = {None: 1, 1: 0, 0: BOTH, BOTH: None}[ai_side]
             elif event.key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):

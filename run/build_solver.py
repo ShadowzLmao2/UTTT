@@ -340,10 +340,8 @@ def install(sg) -> None:
 
 if __name__ == "__main__":
     if "--train" in sys.argv:
-        sys.dont_write_bytecode = True
         train()
         sys.exit()
-    sys.dont_write_bytecode = True  # no __pycache__ folders
     if not find_gcc():
         sys.exit("gcc was not found. On Windows: winget install BrechtSanders.WinLibs.POSIX.UCRT")
     try:

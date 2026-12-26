@@ -66,6 +66,7 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 |---|---|
 | Left click a square | Play a move |
 | Left click a button | The same as pressing its key |
+| Left click **AI Plays X** (or O) above the moves | The computer takes that side. Click it again to stop |
 | Left click a move in the Moves list | Show the position after that move. Later moves stay, faded, so you can click forward again. Playing a different move replaces them |
 
 ### Keys
