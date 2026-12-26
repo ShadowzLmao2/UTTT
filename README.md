@@ -32,7 +32,7 @@ Why this is coded in Python: this is my first Python project and I wanted to lea
 
 ## Set up
 
-Run all commands from the `src` folder. You need Python 3.10 or newer.
+Run all commands from the `run` folder. You need Python 3.10 or newer.
 
 ```sh
 pip install pygame                                 # for the window
@@ -237,9 +237,9 @@ With `--fill`, an outlier is a record with a lower score than one with fewer ope
 ### Shorten codes
 
 ```sh
-python shorten.py CODE               # find a shorter code for a position
-python shorten.py                    # shorten all record codes
-python shorten.py CODE --time 120    # search longer (default 60 s per code)
+python retest.py --shorten CODE               # find a shorter code for a position
+python retest.py --shorten                    # shorten all record codes
+python retest.py --shorten CODE --time 120    # search longer (default 60 s per code)
 ```
 
 ## Slowest positions
@@ -253,13 +253,13 @@ These are ranked by measured time, so unlike the score they depend on the comput
 
 ## Openings
 
-`openings.py` has the AI rate every opening up to 5 moves (mirrored ones once).
+`lookahead.py --openings` has the AI rate every opening up to 5 moves (mirrored ones once).
 
 ```sh
-python openings.py                # 5 moves, searching 12 moves past them
-python openings.py --depth 14     # better ratings, much slower
-python openings.py --moves 3      # quick
-python openings.py --cores 4      # how many CPU cores to use
+python lookahead.py --openings                # 5 moves, searching 12 moves past them
+python lookahead.py --openings --depth 14     # better ratings, much slower
+python lookahead.py --openings --moves 3      # quick
+python lookahead.py --openings --cores 4      # how many CPU cores to use
 ```
 
 Press Q to stop. Finished searches are kept in `openings_search.txt`, so the next run at the same depth carries on. Ratings go to `openings.txt`. They are the AI's estimates, not proof. Where a search proves that a side loses, the opening is written to `openings_losses.txt` straight away and never searched again.
@@ -320,19 +320,27 @@ Possible positions after each turn. Positions that match after rotating, flippin
 
 ## Files
 
+| Folder | What it holds |
+|---|---|
+| `run` | Every program you start, and the settings |
+| `core` | The rules and the solver |
+| `text` | Records and other readable results |
+| `data` | Weights, books and saved evaluations |
+
 | File | What it holds |
 |---|---|
-| `game.py` | Rules of the game |
-| `solve_game.py` | The exact solver |
-| `uttt.c` | The same search in C |
-| `fast_solve.py` | Build and use the C solver |
-| `parallel.py` | Solving on several CPU cores |
-| `gui.py` | The window, and saving its results |
-| `main.py` | Terminal games |
-| `analyze.py` | Solve one position, and keep the slowest ones |
-| `lookahead.py` | Rate moves a few turns ahead |
-| `prove.py` | Build a table of best moves |
-| `hardest_pos.py`, `retest.py`, `shorten.py` | Records |
-| `benchmark.py` | Timing and correctness tests |
-| `config.py` | Settings |
+| `core/game.py` | Rules of the game |
+| `core/solve_game.py` | The exact solver, also on several CPU cores |
+| `core/uttt.c` | The same search in C |
+| `run/fast_solve.py` | Build and use the C solver |
+| `run/gui.py` | The window, and saving its results |
+| `run/main.py` | Terminal games |
+| `run/analyze.py` | Solve one position, and keep the slowest ones |
+| `run/lookahead.py` | Rate moves a few turns ahead, and rate openings |
+| `run/prove.py` | Build a table of best moves |
+| `run/hardest_pos.py`, `run/retest.py` | Records, and shortening their codes |
+| `run/benchmark.py` | Timing and correctness tests |
+| `run/train_weights.py`, `run/early_ai.py` | Training |
+| `run/config.py` | Settings |
 | `OPTIMIZATION_LOG.md` | Notes on past speed changes |
+

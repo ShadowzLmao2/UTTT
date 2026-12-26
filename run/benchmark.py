@@ -8,6 +8,8 @@
 #     python benchmark.py --games 20 --limit 60  more games, longer time limit
 #     python benchmark.py 30 33 --cores 6        use 6 CPU cores
 #     python benchmark.py --warmup 5             warm up for longer (0 turns it off)
+import os, sys
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 import _thread
@@ -17,7 +19,6 @@ import random
 import statistics
 import threading
 import time
-import parallel
 import solve_game as sg
 from analyze import Row, add_slow, from_moves, load_slow
 from game import Game
@@ -61,15 +62,15 @@ def timed_solve(game: Game, limit: float, cores: int, warmup: float) -> tuple[fl
         timed_out.set()
         _thread.interrupt_main()  # works on Windows too
 
-    parallel.shutdown()  # fresh workers, so no game helps the next one
+    sg.shutdown()  # fresh workers, so no game helps the next one
     sg.table.clear()
     if cores > 1:           # new workers are cold, so warm them up before the clock starts
-        parallel.prepare(cores, functools.partial(warm_up, warmup))
+        sg.prepare(cores, functools.partial(warm_up, warmup))
     timer: threading.Timer = threading.Timer(limit, stop)
     start: float = time.perf_counter()
     try:
         timer.start()
-        parallel.solve_parallel(game, cores)
+        sg.solve_parallel(game, cores)
         timer.cancel()
     except KeyboardInterrupt:
         timer.cancel()
@@ -187,7 +188,7 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
-        parallel.shutdown()
+        sg.shutdown()
     if slowest_moves:
         print(f"\nSlowest game ({slowest_time:.2f}s), paste into solve mode:")
         print(sg.encode(Game(), slowest_moves))

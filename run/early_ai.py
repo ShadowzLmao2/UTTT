@@ -14,6 +14,8 @@
 #
 # Each core plays, solves and learns from its own games, all changing one shared
 # set of weights. --cores sets how many to use (all of them unless you say).
+import os, sys
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 import argparse
@@ -33,8 +35,9 @@ import lookahead
 import solve_game as sg
 from game import FULL, Game, Move
 from hardest_pos import keyboard
+from fast_solve import DATA
 
-FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "early_ai_weights.xz")
+FILE = os.path.join(DATA, "early_ai_weights.xz")
 PATTERNS = 19683                    # ways to fill a small board: 3^9
 KIND = (0, 1, 0, 1, 2, 1, 0, 1, 0)  # corner, edge or centre board
 BIG = 4 * PATTERNS                  # where each group of weights starts

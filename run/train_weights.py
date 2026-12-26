@@ -31,6 +31,8 @@
 # positions that are never used to decide what gets saved, so it isn't flattering.
 #
 # "work" is the same score hardest_pos.py gives: lower is better.
+import os, sys
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 import argparse
@@ -58,7 +60,7 @@ LOW = (1 << 63) - 1
 COUNT = fast_solve.WEIGHT_COUNT
 TABLE = 1 << 22                     # solver table entries for each core
 Weights = ctypes.c_int16 * COUNT
-HISTORY = os.path.join(fast_solve.HERE, "train_history.xz")
+HISTORY = os.path.join(fast_solve.DATA, "train_history.xz")
 FADE = 0.8          # how much of the memory of a bad change is left after the next one
 HOLD = 32           # a remembered change of this size halves the movement that way
 
@@ -81,10 +83,10 @@ def build_trainer() -> str:
     # Build the C solver with the learning code turned on. Returns the library's path.
     if not fast_solve.find_gcc():
         sys.exit("gcc was not found. On Windows: winget install BrechtSanders.WinLibs.POSIX.UCRT")
-    path = os.path.join(fast_solve.HERE, "uttt_train.dll" if os.name == "nt" else "uttt_train.so")
+    path = os.path.join(fast_solve.CORE, "uttt_train.dll" if os.name == "nt" else "uttt_train.so")
     extra = ["-static"] if os.name == "nt" else ["-fPIC"]
     subprocess.run(["gcc", "-O3", "-march=native", "-shared", "-pthread", "-DUTTT_LIB", "-DUTTT_TRAIN",
-                    *extra, os.path.join(fast_solve.HERE, "uttt.c"), "-o", path], check=True)
+                    *extra, os.path.join(fast_solve.CORE, "uttt.c"), "-o", path], check=True)
     return path
 
 

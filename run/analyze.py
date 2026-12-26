@@ -1,4 +1,6 @@
 # Solve-only mode: enter a position and get the result with perfect play. No playing.
+import os, sys
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 import copy
@@ -6,17 +8,17 @@ import os
 import re
 import time
 import main as text_game     # the typed-in board is read with its rules
-import parallel
 import solve_game as sg
 from game import Game, WINS, FULL
 from collections.abc import Iterator
 from game import Move
+from fast_solve import TEXT
 
 
 # The positions that took longest to solve, kept for benchmark.py.
 # slow_pos.txt has the slowest few for each number of open squares:
 # open squares, seconds, CPU cores used, game code.
-SLOW_FILE: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slow_pos.txt")
+SLOW_FILE: str = os.path.join(TEXT, "slow_pos.txt")
 KEEP: int = 3               # positions kept for each number of open squares
 MIN_SECONDS: float = 1.0    # quicker ones aren't worth keeping
 Row = tuple[float, int, str]        # seconds, cores, code
@@ -55,7 +57,7 @@ def add_slow(empties: int, seconds: float, code: str, cores: int = 1) -> bool:
 def code_of(game: Game) -> str:
     # The game code of a position, or "" if none can be found.
     if sum(bin(m).count("1") for marks in game.marks for m in marks) != len(game.history):
-        from shorten import shorten     # typed in as a board, so find moves that reach it
+        from retest import shorten     # typed in as a board, so find moves that reach it
         return shorten("", 10, game)[0]
     copied: Game = copy.deepcopy(game)
     moves: list[Move] = []
@@ -174,7 +176,7 @@ def report(game: Game, cores: int = 1) -> None:
     sg.nodes, start = 0, time.perf_counter()
     result: int
     move: Move
-    result, move = parallel.solve_parallel(game, cores)
+    result, move = sg.solve_parallel(game, cores)
     seconds: float = time.perf_counter() - start
     words: dict[int, str] = {1: f"{player} wins", 0: "draw", -1: f"{player} loses"}
     print(f"Result with perfect play: {words[result]}")
@@ -185,7 +187,7 @@ def report(game: Game, cores: int = 1) -> None:
     played: int
     line, played = [], 0
     while not game.over:
-        move = parallel.solve_parallel(game, cores)[1]
+        move = sg.solve_parallel(game, cores)[1]
         line.append(move)
         game.play(*move)
         played += 1
@@ -201,7 +203,7 @@ def chosen_cores() -> int:
             return max(1, int(sys.argv[sys.argv.index("--cores") + 1]))
         except (IndexError, ValueError):
             print("--cores needs a number, using the default.")
-    return parallel.DEFAULT_CORES
+    return sg.DEFAULT_CORES
 
 
 def main() -> None:
@@ -221,7 +223,7 @@ def main() -> None:
     except (text_game.QuitGame, KeyboardInterrupt, EOFError):
         pass
     finally:
-        parallel.shutdown()
+        sg.shutdown()
 
 
 if __name__ == "__main__":

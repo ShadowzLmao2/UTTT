@@ -14,6 +14,8 @@
 #   CELL   width of one square      BOARD  width of one small board (3 squares)
 #   GAP    space between boards     LEFT, TOP  top left corner of the big board
 
+import os, sys
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
 import time
 import urllib.error
@@ -35,7 +37,7 @@ from functools import lru_cache
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame
 import solve_game
-from parallel import DEFAULT_CORES
+from solve_game import DEFAULT_CORES
 from analyze import from_moves
 from config import auto_draw as AUTO_DRAW, stop_at_win as STOP_AT_WIN, save_evaluations as SAVE_EVALUATIONS, github_evaluations as REPOSITORY
 from config import ai_openings as OPENINGS
@@ -46,6 +48,7 @@ from solve_game import MAX_EMPTIES, encode, playable_empties, position_key, reac
 from multiprocessing.pool import AsyncResult, Pool
 from game import Move
 from solve_game import PositionKey
+from fast_solve import DATA
 
 # How many moves ahead the computer player (I turns it on) and the evaluations look.
 # Each player's turn counts as one. 10 takes about half a second a move; each 2 more is about 10 times slower.
@@ -1295,7 +1298,7 @@ def upload_results(repository: str, entries: Entries) -> None:
             {"message": "Add evaluations", "content": base64.b64encode(pack_results(entries)).decode()})
 
 
-SAVE_FILE: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evaluations_new.bin.gz")
+SAVE_FILE: str = os.path.join(DATA, "evaluations_new.bin.gz")
 OLD_FILE: str = os.path.join(os.path.dirname(SAVE_FILE), "evaluations_top_left.pkl.gz")
 ESTIMATES_FILE: str = os.path.join(os.path.dirname(SAVE_FILE), "estimates.pkl.gz")
 ESTIMATES_VERSION: int = 1      # raise it when the way of estimating changes
@@ -1490,7 +1493,7 @@ class Opponent:
         self.pool.join()
 
 
-# How many moves the solver works on at once, one to a core. parallel.py's default
+# How many moves the solver works on at once, one to a core. solve_game.py's default
 # is about the number of physical cores.
 SOLVER_CORES: int = DEFAULT_CORES
 

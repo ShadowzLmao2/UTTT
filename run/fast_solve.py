@@ -4,6 +4,8 @@
 #     python fast_solve.py     build the library (needs gcc)
 #
 # Run it again after changing uttt.c.
+import os, sys
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import array
 import ctypes
 import glob
@@ -16,13 +18,16 @@ import tempfile
 import threading
 import zlib
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-LIBRARY = os.path.join(HERE, "uttt.dll" if os.name == "nt" else "uttt.so")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CORE = os.path.join(ROOT, "core")      # the rules and the solvers
+DATA = os.path.join(ROOT, "data")      # weights, books and saved results
+TEXT = os.path.join(ROOT, "text")      # records and other readable files
+LIBRARY = os.path.join(CORE, "uttt.dll" if os.name == "nt" else "uttt.so")
 LOW = (1 << 63) - 1
 CHECK = ctypes.CFUNCTYPE(ctypes.c_int)
 
 # learned move-ordering weights, made by train_weights.py
-WEIGHTS_FILE = os.path.join(HERE, "weights.bin")
+WEIGHTS_FILE = os.path.join(DATA, "weights.bin")
 WEIGHT_COUNT = 19683 * 10 + 3
 
 
@@ -70,7 +75,7 @@ def build() -> None:
     # some positions, and gcc uses that to optimize the second one.
     extra = ["-static"] if os.name == "nt" else ["-fPIC"]
     command = ["gcc", "-O3", "-march=native", "-s", "-shared", "-pthread", "-DUTTT_LIB", *extra,
-               os.path.join(HERE, "uttt.c")]
+               os.path.join(CORE, "uttt.c")]
     with tempfile.TemporaryDirectory() as folder:
         # Build inside the temporary folder, so gcc puts its recording right there.
         # Given a folder to use instead, it fails on Windows paths such as c:\...
@@ -198,13 +203,13 @@ def install(sg) -> None:
         return value
 
     def work(position, goal: int) -> tuple[int, int]:
-        # For parallel.py's threads: (result, positions searched).
+        # For solve_game.py's threads: (result, positions searched).
         value, _, searched = run(sg.pack(position), goal - 1, goal, CHECK())    # no callback
         return value, searched
 
     lib.uttt_shorten.argtypes = [ctypes.POINTER(i), i, i, ctypes.c_double, ctypes.POINTER(i)]
 
-    def shorten(marks, target: int, limit: int, seconds: float):
+    def shorten(marks, target: int, limit: int, seconds: float, stop=None):
         # Runs on a side thread so that Ctrl+C still works.
         moves, answer = (i * 81)(), []
         flat = (i * 18)(*marks[0], *marks[1])
@@ -213,6 +218,10 @@ def install(sg) -> None:
         thread.start()
         while thread.is_alive():
             thread.join(0.1)
+            if stop and stop():     # Q: end the search and keep the best so far
+                lib.uttt_abort(1)
+                thread.join()
+                lib.uttt_abort(0)
         if not answer or answer[0] == -2:
             raise MemoryError("no room for the table")
         total = sum(bin(m).count("1") for player in marks for m in player)

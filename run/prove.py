@@ -12,6 +12,8 @@
 #   - above that: a move that forces a win, or for the defender one that stops
 #     the opponent from winning
 # progress.xz holds the unfinished search, so it carries on where it stopped.
+import os, sys
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 import argparse
@@ -24,6 +26,7 @@ from itertools import islice
 import solve_game as sg
 from analyze import from_moves
 from game import Game, Move
+from fast_solve import DATA
 
 # ---- position storage: packs a position, its result and best move into 18 bytes ----
 # The player to move is stored as X, so loaded positions always have X to move.
@@ -104,8 +107,8 @@ def read_positions(path: str) -> list[bytes]:
 
 # ---- the proof search ----
 
-BOOK: str = "book.xz"
-PROGRESS: str = "progress.xz"
+BOOK: str = os.path.join(DATA, "book.xz")
+PROGRESS: str = os.path.join(DATA, "progress.xz")
 INF: int = 10 ** 15         # proof number of something that can't be done
 SAVE_EVERY: float = 300     # seconds
 MAX_ENTRIES: int = 3_000_000    # unfinished positions kept before half are dropped

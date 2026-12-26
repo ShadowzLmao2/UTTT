@@ -32,6 +32,8 @@
 # The second hardest is saved in hardest_pos_second_records.txt.
 # It stops by itself once it can't find any new positions, which only happens when
 # there are very few of them (nearly all squares open).
+import os, sys
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
 sys.dont_write_bytecode = True  # no __pycache__ folders
 import argparse
@@ -52,8 +54,9 @@ from multiprocessing.pool import AsyncResult
 import solve_game as sg
 from analyze import from_moves
 from game import Game, Move, WINS, FULL
+from fast_solve import CORE, DATA, ROOT, TEXT
 
-PROGRESS: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_pos_progress.txt")
+PROGRESS: str = os.path.join(TEXT, "hardest_pos_progress.txt")
 NEEDS_TIME: int = 40        # above this many open squares a position may never finish
 KEEP: int = 10              # how many of the hardest positions to build on
 FRESH: float = 0.25         # share of positions made from a new random game
@@ -62,7 +65,7 @@ QUEUE: int = 4               # positions waiting per core
 SAMPLE: int = 16             # candidates compared to choose the next one to solve
 EXPLORE: float = 0.2         # share chosen blindly, so the guesses don't narrow too far
 LEARN_FIRST: int = 40        # results needed before the guesses are used
-RECORDS: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_pos_records.txt")
+RECORDS: str = os.path.join(TEXT, "hardest_pos_records.txt")
 SECOND: str = os.path.join(os.path.dirname(RECORDS), "hardest_pos_second_records.txt")
 
 
@@ -292,7 +295,7 @@ def core_bars(shared, empties: int) -> list[str]:
 EXPANDED_NS: float = 124.0      # a position whose moves had to be listed
 PROBE_NS: float = 289.0         # a table look-up made ahead of searching
 POSITION_NS: float = 161.0      # per position, when the counts above are missing
-SPEED: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardest_pos_speed.txt")
+SPEED: str = os.path.join(TEXT, "hardest_pos_speed.txt")
 STANDARD_SECONDS: float = 0.05     # reference_loop() on the standard computer
 _factor: float = 0.0
 
@@ -310,13 +313,12 @@ def reset_work() -> None:
 
 def code_version() -> str:
     # Changes when the solver does.
-    here: str = os.path.dirname(os.path.abspath(__file__))
     digest = hashlib.sha256(b"C" if sg.shared else b"Python")
-    names: list[str] = ["solve_game.py"]
+    names: list[str] = [os.path.join(CORE, "solve_game.py")]
     if sg.shared:
-        names += ["uttt.c", "fast_solve.py", "weights.bin"]    # not the built file, which differs between computers
-    for name in names:
-        path: str = os.path.join(here, name)
+        names += [os.path.join(CORE, "uttt.c"), os.path.join(ROOT, "run", "fast_solve.py"),
+                  os.path.join(DATA, "weights.bin")]    # not the built file, which differs between computers
+    for path in names:
         if os.path.exists(path):
             with open(path, "rb") as file:
                 digest.update(file.read().replace(b"\r\n", b"\n"))
@@ -600,7 +602,7 @@ class Shortener:
                 write_records(records)
                 announce(f"{empties} open: record shortened from {len(code)} to {len(shorter)} characters  {shorter}")
         if not self.job and self.waiting:
-            from shorten import try_shorten     # imported here, as shorten.py imports this file
+            from retest import try_shorten     # imported here, as retest.py imports this file
             if self.pool is None:
                 self.pool = multiprocessing.Pool(1, signal.signal, (signal.SIGINT, signal.SIG_IGN))
             self.current = self.waiting.popitem()
