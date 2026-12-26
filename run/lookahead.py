@@ -232,9 +232,6 @@ SEARCHES: str = os.path.join(TEXT, "openings_search.txt")   # one line per finis
 RATINGS: str = os.path.join(TEXT, "openings.txt")
 LOSSES: str = os.path.join(TEXT, "openings_losses.txt")     # one line per certain result
 
-Move = tuple[int, int]
-
-
 def key_of(game: Game) -> tuple:
     # The same for a position and all its mirrored and rotated copies.
     copies: list[tuple] = []

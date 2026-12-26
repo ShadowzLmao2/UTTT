@@ -493,6 +493,8 @@ def encode(game: Game, moves: list[Move]) -> str:
 
 # use the C search (uttt.c) if it has been built, see fast_solve.py
 import sys
+from os.path import abspath, dirname, join
+sys.path.append(join(dirname(abspath(__file__)), "..", "run"))   # fast_solve
 import fast_solve
 shared: tuple[Callable, Callable, Callable, Callable] | None = None     # set by fast_solve: what solve_game.py needs to use threads
 fast_shorten: Callable[..., tuple[list[Move] | None, bool]] | None = None   # set by fast_solve: retest.py's search in C
