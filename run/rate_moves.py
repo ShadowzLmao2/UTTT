@@ -1,8 +1,8 @@
 # Looks a fixed number of moves ahead and rates every move in a position.
 #
-#     python lookahead.py                  from the start, 10 moves ahead
-#     python lookahead.py CODE             from a position (the digit code solve mode reads)
-#     python lookahead.py CODE --depth 8   each player's turn counts as one move
+#     python rate_moves.py                  from the start, 10 moves ahead
+#     python rate_moves.py CODE             from a position (the digit code solve mode reads)
+#     python rate_moves.py CODE --depth 8   each player's turn counts as one move
 #
 # A win, loss or draw is only reported when it is certain within that depth.
 # Otherwise the move gets an estimate: above 0 favours the player moving now.
@@ -16,17 +16,17 @@ import random
 import time
 from collections.abc import Callable
 
-import solve_game as sg
-from analyze import from_moves
+import solver as sg
+from solve_position import from_moves
 from game import FULL, LINES, Game, Move
-from hardest_pos import repeat_key      # the same for mirrored positions
+from find_hard_positions import repeat_key      # the same for mirrored positions
 import multiprocessing
 import os
 import signal
 from game import Game
-from hardest_pos import keyboard
-from solve_game import DEFAULT_CORES
-from fast_solve import TEXT
+from find_hard_positions import keyboard
+from solver import DEFAULT_CORES
+from build_solver import TEXT
 
 WIN: int = 1_000_000            # a certain win, less 1 for each move it takes
 NEAR: int = WIN - 1000          # anything past this is a certain win or loss
@@ -214,10 +214,10 @@ def choose_move(game: Game, fixed: int | None = None,
 # ---- Openings (--openings) ----
 # Rates openings: every position up to 5 moves from the start.
 #
-#     python lookahead.py --openings                      5 moves, searching 12 moves past them
-#     python lookahead.py --openings --depth 14           search deeper (slower, better ratings)
-#     python lookahead.py --openings --moves 3            shorter openings (much quicker)
-#     python lookahead.py --openings --cores 4            how many CPU cores to use
+#     python rate_moves.py --openings                      5 moves, searching 12 moves past them
+#     python rate_moves.py --openings --depth 14           search deeper (slower, better ratings)
+#     python rate_moves.py --openings --moves 3            shorter openings (much quicker)
+#     python rate_moves.py --openings --cores 4            how many CPU cores to use
 #
 # The positions after the last opening move are searched by the AI. Each earlier
 # position is rated by assuming both players then pick their best move. Mirrored
@@ -416,7 +416,7 @@ def openings_main() -> None:
     if not 1 <= args.moves <= 6 or not 1 <= args.depth <= 30 or args.cores < 1:
         parser.error("--moves must be 1-6, --depth 1-30 and --cores at least 1")
     if not sg.fast_lookahead:
-        sys.exit("This needs the C solver. Run: python fast_solve.py")
+        sys.exit("This needs the C solver. Run: python build_solver.py")
 
     print("Listing openings...", flush=True)
     levels, replies = list_openings(args.moves)

@@ -1,23 +1,23 @@
 # Looks for the hardest position to solve with a given number of open squares.
 #
-#     python hardest_pos.py 30                 press Q (or Ctrl+C) to stop and see the best
+#     python find_hard_positions.py 30                 press Q (or Ctrl+C) to stop and see the best
 #                                                            press N to go on to the next number. The
 #                                                            positions being solved are finished first;
 #                                                            press N again to skip them
-#     python hardest_pos.py 30 --cores 4       use 4 CPU cores
-#     python hardest_pos.py 30 --time 600     stop after 10 minutes
-#     python hardest_pos.py 30 --tries 1000   stop after solving 1000 positions
-#     python hardest_pos.py 30 --start CODE   carry on from an earlier record
-#     python hardest_pos.py 30 --no-shorten   leave new record codes as found (they are
+#     python find_hard_positions.py 30 --cores 4       use 4 CPU cores
+#     python find_hard_positions.py 30 --time 600     stop after 10 minutes
+#     python find_hard_positions.py 30 --tries 1000   stop after solving 1000 positions
+#     python find_hard_positions.py 30 --start CODE   carry on from an earlier record
+#     python find_hard_positions.py 30 --no-shorten   leave new record codes as found (they are
 #                                                            shortened otherwise)
 #
 # Several numbers: it works through them in the order written, giving each one the
 # --time and/or --tries, then starts over, until you press Q.
-#     python hardest_pos.py 2-81 --time 60
-#     python hardest_pos.py 40-30 --tries 500
-#     python hardest_pos.py 36,38,20-25 --time 600 --tries 1000   whichever comes first
-#     python hardest_pos.py 9-45 --time 600 --split 3   three numbers at once, sharing the cores
-#     python hardest_pos.py                  carry on where you stopped
+#     python find_hard_positions.py 2-81 --time 60
+#     python find_hard_positions.py 40-30 --tries 500
+#     python find_hard_positions.py 36,38,20-25 --time 600 --tries 1000   whichever comes first
+#     python find_hard_positions.py 9-45 --time 600 --split 3   three numbers at once, sharing the cores
+#     python find_hard_positions.py                  carry on where you stopped
 # The place is saved in hardest_pos_progress.txt. Running the same list again also
 # carries on; add --restart to go back to the beginning. A different list starts
 # at its beginning and replaces the saved place.
@@ -51,10 +51,10 @@ from contextlib import contextmanager
 from collections.abc import Callable, Iterator, MutableSequence
 from multiprocessing.pool import AsyncResult
 
-import solve_game as sg
-from analyze import from_moves
+import solver as sg
+from solve_position import from_moves
 from game import Game, Move, WINS, FULL
-from fast_solve import CORE, DATA, ROOT, TEXT
+from build_solver import CORE, DATA, ROOT, TEXT
 
 PROGRESS: str = os.path.join(TEXT, "hardest_pos_progress.txt")
 NEEDS_TIME: int = 40        # above this many open squares a position may never finish
@@ -314,9 +314,9 @@ def reset_work() -> None:
 def code_version() -> str:
     # Changes when the solver does.
     digest = hashlib.sha256(b"C" if sg.shared else b"Python")
-    names: list[str] = [os.path.join(CORE, "solve_game.py")]
+    names: list[str] = [os.path.join(CORE, "solver.py")]
     if sg.shared:
-        names += [os.path.join(CORE, "uttt.c"), os.path.join(ROOT, "run", "fast_solve.py"),
+        names += [os.path.join(CORE, "uttt.c"), os.path.join(ROOT, "run", "build_solver.py"),
                   os.path.join(DATA, "weights.bin")]    # not the built file, which differs between computers
     for path in names:
         if os.path.exists(path):
@@ -432,7 +432,7 @@ def load_records(path: str = RECORDS) -> dict[int, list[str]]:
                         parts.append(score.replace(",", ""))
                 if len(parts) == 4:     # restate the score at this code's speed
                     stored: float = float(parts[3].replace(",", ""))
-                    if counted:     # roughly, until retest.py measures it properly
+                    if counted:     # roughly, until retest_records.py measures it properly
                         stored *= POSITION_NS / 1000
                     parts[3] = str(max(1, round(stored * factor() / used)))
                 records[int(parts[0])] = parts
@@ -602,7 +602,7 @@ class Shortener:
                 write_records(records)
                 announce(f"{empties} open: record shortened from {len(code)} to {len(shorter)} characters  {shorter}")
         if not self.job and self.waiting:
-            from retest import try_shorten     # imported here, as retest.py imports this file
+            from retest_records import try_shorten     # imported here, as retest_records.py imports this file
             if self.pool is None:
                 self.pool = multiprocessing.Pool(1, signal.signal, (signal.SIGINT, signal.SIG_IGN))
             self.current = self.waiting.popitem()

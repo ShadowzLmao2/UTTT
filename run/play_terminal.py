@@ -1,10 +1,10 @@
-# Terminal games. `--solve` starts solve mode (analyze.py) instead.
+# Terminal games. `--solve` starts solve mode (solve_position.py) instead.
 #
-#     python main.py                       two people play
-#     python main.py --ai o                you are X, the computer is O (or --ai x)
-#     python main.py --ai both             the computer plays both sides
-#     python main.py --ai both --depth 8   look exactly 8 moves ahead
-#     python main.py --3x3                 ordinary 3x3 tic-tac-toe
+#     python play_terminal.py                       two people play
+#     python play_terminal.py --ai o                you are X, the computer is O (or --ai x)
+#     python play_terminal.py --ai both             the computer plays both sides
+#     python play_terminal.py --ai both --depth 8   look exactly 8 moves ahead
+#     python play_terminal.py --3x3                 ordinary 3x3 tic-tac-toe
 
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
@@ -384,7 +384,7 @@ def current_game():
 
 
 def computer_turn(depth: int | None) -> None:
-    from lookahead import choose_move
+    from rate_moves import choose_move
     letter: str = "XO"[(turn == 2) != x_and_o_numbers]
     print(f"{letter} is thinking...", flush=True)
     board, cell = choose_move(current_game(), depth)
@@ -408,8 +408,8 @@ def options() -> tuple[tuple[int, ...], int | None]:
 
 def main() -> None:
     if "--solve" in sys.argv:  # solve-only mode, nothing is played
-        import analyze
-        analyze.main()
+        import solve_position
+        solve_position.main()
         return
     if "--3x3" in sys.argv:
         try:

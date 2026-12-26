@@ -1,9 +1,9 @@
 # Works on solving the game and builds a lookup table: position -> best move.
 #
-#     python prove.py                  start (or carry on) from the empty board, q stops
-#     python prove.py --from CODE      work on one position instead
-#     python prove.py --lookup CODE    print the stored move for a position
-#     python prove.py --leaf 36        open squares at which the exact solver takes over
+#     python build_table.py                  start (or carry on) from the empty board, q stops
+#     python build_table.py --from CODE      work on one position instead
+#     python build_table.py --lookup CODE    print the stored move for a position
+#     python build_table.py --leaf 36        open squares at which the exact solver takes over
 #
 # It uses proof-number search (df-pn) to answer "can the player to move at the
 # start force a win?", and the exact solver for late positions.
@@ -23,10 +23,10 @@ import pickle
 import time
 from itertools import islice
 
-import solve_game as sg
-from analyze import from_moves
+import solver as sg
+from solve_position import from_moves
 from game import Game, Move
-from fast_solve import DATA
+from build_solver import DATA
 
 # ---- position storage: packs a position, its result and best move into 18 bytes ----
 # The player to move is stored as X, so loaded positions always have X to move.
@@ -252,7 +252,7 @@ def search(game: Game, attacking: bool, leaf: int, proof_limit: int, disproof_li
 
 
 def run(game: Game, leaf: int) -> None:
-    import hardest_pos as hardest     # for its q key reader
+    import find_hard_positions as hardest     # for its q key reader
     key: int = canonical(game)[0] * 2 + 1
     plain = sg.check_in
     shown: float = 0.0

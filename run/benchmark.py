@@ -19,8 +19,8 @@ import random
 import statistics
 import threading
 import time
-import solve_game as sg
-from analyze import Row, add_slow, from_moves, load_slow
+import solver as sg
+from solve_position import Row, add_slow, from_moves, load_slow
 from game import Game
 from game import Move
 

@@ -7,12 +7,12 @@ import copy
 import os
 import re
 import time
-import main as text_game     # the typed-in board is read with its rules
-import solve_game as sg
+import play_terminal as text_game     # the typed-in board is read with its rules
+import solver as sg
 from game import Game, WINS, FULL
 from collections.abc import Iterator
 from game import Move
-from fast_solve import TEXT
+from build_solver import TEXT
 
 
 # The positions that took longest to solve, kept for benchmark.py.
@@ -57,7 +57,7 @@ def add_slow(empties: int, seconds: float, code: str, cores: int = 1) -> bool:
 def code_of(game: Game) -> str:
     # The game code of a position, or "" if none can be found.
     if sum(bin(m).count("1") for marks in game.marks for m in marks) != len(game.history):
-        from retest import shorten     # typed in as a board, so find moves that reach it
+        from retest_records import shorten     # typed in as a board, so find moves that reach it
         return shorten("", 10, game)[0]
     copied: Game = copy.deepcopy(game)
     moves: list[Move] = []
@@ -111,7 +111,7 @@ def from_moves(text: str) -> Game:
     return game
 
 
-# Read a position into main.py's state, then convert it to a Game.
+# Read a position into play_terminal.py's state, then convert it to a Game.
 def from_board() -> Game:
     # Ask for every square, using the existing import questions.
     for column in text_game.grid:
@@ -147,7 +147,7 @@ def from_board() -> Game:
 
 # Run report(), stopping it if q is pressed.
 def report_until_q(game: Game, cores: int) -> None:
-    import hardest_pos as hardest     # it imports this file
+    import find_hard_positions as hardest     # it imports this file
     plain = sg.check_in
     with hardest.keyboard() as pressed:
         def check_in() -> None:

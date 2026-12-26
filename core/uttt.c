@@ -1,4 +1,4 @@
-// Ultimate Tic-Tac-Toe exact solver: a C port of search() in solve_game.py.
+// Ultimate Tic-Tac-Toe exact solver: a C port of search() in solver.py.
 //
 // Program:  gcc -O3 -march=native uttt.c -o uttt          then  ./uttt CODE
 // Library:  gcc -O3 -march=native -shared -fPIC -pthread -DUTTT_LIB uttt.c -o uttt.so
@@ -517,7 +517,7 @@ EXPORT double uttt_done(int *question) {
     return done;
 }
 
-// ---- hardest_pos.py's candidates: random positions, mostly variations ----
+// ---- find_hard_positions.py's candidates: random positions, mostly variations ----
 
 typedef struct { int marks[2][9], won[2], closed, player, target, winner; } Board;
 
@@ -624,7 +624,7 @@ EXPORT int uttt_candidates(const int *parents, const int *sizes, int count, int 
     return hits;
 }
 
-// ---- lookahead.py's search: a fixed number of moves ahead ----
+// ---- rate_moves.py's search: a fixed number of moves ahead ----
 
 #define AHEAD_WIN 1000000
 #define AHEAD_NEAR (AHEAD_WIN - 1000)

@@ -2,20 +2,20 @@
 # Each record is rewritten as soon as it is solved, with the new time (even if it
 # is shorter) and the new score (estimated solve time, the same on every device).
 #
-#     python retest.py                     retest every record (press Q or Ctrl+C to stop)
-#     python retest.py 25 27 30    only these numbers of open squares
-#     python retest.py 9-20        every record from 9 to 20
-#     python retest.py 40-30       a range backwards
-#     python retest.py 9-20 30,35  ranges and numbers together
-#     python retest.py --back      look for harder records, see below (ranges work too)
+#     python retest_records.py                     retest every record (press Q or Ctrl+C to stop)
+#     python retest_records.py 25 27 30    only these numbers of open squares
+#     python retest_records.py 9-20        every record from 9 to 20
+#     python retest_records.py 40-30       a range backwards
+#     python retest_records.py 9-20 30,35  ranges and numbers together
+#     python retest_records.py --back      look for harder records, see below (ranges work too)
 #
 # --back goes through the records from the fewest open squares up. Where one has a
 # longer time than the next record (which has more open squares), it takes back
 # one move in every possible way and solves each result.
 # Any that beats the record for its own number of open squares is saved.
-#     python retest.py --fill      improve outliers, see below (ranges work too)
-#     python retest.py --fill --time 300    spend up to 300 s on each (default 60)
-#     python retest.py --fill --tries 50    try up to 50 positions made by removing marks
+#     python retest_records.py --fill      improve outliers, see below (ranges work too)
+#     python retest_records.py --fill --time 300    spend up to 300 s on each (default 60)
+#     python retest_records.py --fill --tries 50    try up to 50 positions made by removing marks
 #
 # --fill finds outliers: a record with a lower score than one with fewer open
 # squares, or a number with no record. For each, it takes a harder record from
@@ -33,16 +33,16 @@ import random
 import time
 from collections.abc import Callable, Iterator
 
-import solve_game as sg
-from analyze import from_moves
+import solver as sg
+from solve_position import from_moves
 from game import FULL, WINS, Game
-from hardest_pos import (candidate, keyboard, load_records, measure, moves_of, parse_order, repeat_key,
+from find_hard_positions import (candidate, keyboard, load_records, measure, moves_of, parse_order, repeat_key,
                          save_record, share_done, timing, write_records)
 import multiprocessing
 import os
 from collections.abc import Callable
 from game import Game, Move, WINS, FULL
-from hardest_pos import RECORDS, keyboard, load_records, write_records
+from find_hard_positions import RECORDS, keyboard, load_records, write_records
 
 
 class Quit(Exception):
@@ -157,27 +157,33 @@ def legal_order(goal: Game, limit: int = 3_000, restarts: int = 12) -> str:
     def closed(b: int) -> bool:
         return (WINS[placed[0][b]] or WINS[placed[1][b]] or placed[0][b] | placed[1][b] == FULL)
 
+    # Marks still to place, kept up to date so stuck() needn't recount them:
+    # need[p][b] on board b, and sends[p][c] on cell c of any board.
+    start_need: list[list[int]] = [[len(sg.BITS[m]) for m in marks] for marks in goal.marks]
+    start_sends: list[list[int]] = [[sum(m >> c & 1 for m in marks) for c in range(9)] for marks in goal.marks]
+    need: list[list[int]] = [row[:] for row in start_need]
+    sends: list[list[int]] = [row[:] for row in start_sends]
+    shut_boards: tuple[int, ...] = sg.BITS[goal.closed]
+
     def stuck(target: int | None) -> bool:
         # Each move still to make needs the opponent to send its player to that
         # board first, or to give a free choice. True if there aren't enough.
+        turn: int = len(moves) % 2
         for q in (0, 1):
-            short: int = 0
-            free: int = int(target is None and len(moves) % 2 == q)
-            sent: list[int] = [0] * 9
-            for b in range(9):
-                rest: int = left(1 - q, b)
-                for c in range(9):
-                    if rest >> c & 1:
-                        sent[c] += 1
-            if target is not None and len(moves) % 2 == q:
+            sent: list[int] = sends[1 - q]
+            if q == turn and target is not None:
+                sent = sent[:]
                 sent[target] += 1
-            for b in range(9):
-                need: int = bin(left(q, b)).count("1")
-                short += max(0, need - sent[b])
-                if goal.closed >> b & 1:
-                    free += sent[b]     # once it closes, sending there is a free choice
-            if short > free:
-                return True
+            short: int = 0
+            for wanted, supply in zip(need[q], sent):
+                if wanted > supply:
+                    short += wanted - supply
+            if short:
+                free: int = int(target is None and q == turn)
+                for b in shut_boards:       # once it closes, sending there is a free choice
+                    free += sent[b]
+                if short > free:
+                    return True
         return False
 
     def extend(target: int | None) -> bool:
@@ -216,10 +222,14 @@ def legal_order(goal: Game, limit: int = 3_000, restarts: int = 12) -> str:
         options.sort(key=lambda option: option[0] + rng.random() * spread, reverse=True)
         for _, b, c in options:
             placed[p][b] |= 1 << c
+            need[p][b] -= 1
+            sends[p][c] -= 1
             moves.append((b, c))
             if extend(None if closed(c) else c):
                 return True
             moves.pop()
+            need[p][b] += 1
+            sends[p][c] += 1
             placed[p][b] ^= 1 << c
         failed.add(state)
         return False
@@ -230,6 +240,8 @@ def legal_order(goal: Game, limit: int = 3_000, restarts: int = 12) -> str:
         moves.clear()
         failed.clear()
         placed[:] = [[0] * 9, [0] * 9]
+        need[:] = [row[:] for row in start_need]
+        sends[:] = [row[:] for row in start_sends]
         if extend(None):
             return sg.encode(Game(), moves)
         if tried <= limit:
@@ -430,7 +442,7 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
                     if own >= above or solved >= tries:
                         break
                 # Removing marks gives only a few positions. If none was enough, change
-                # the last moves of hard records, as hardest_pos.py does.
+                # the last moves of hard records, as find_hard_positions.py does.
                 if own < above:
                     records = load_records()
                     parents: list = [moves_of(records[n][2]) for n in [*sources, number] if n in records]
@@ -480,9 +492,9 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
 # ---- Shorten codes (--shorten) ----
 # Finds a shorter digit code for the same position.
 #
-#     python retest.py --shorten CODE                no time limit; Q shows the best so far
-#     python retest.py --shorten                     shorten every code in hardest_pos_records.txt
-#     python retest.py --shorten CODE --time 120     stop after 120 s
+#     python retest_records.py --shorten CODE                no time limit; Q shows the best so far
+#     python retest_records.py --shorten                     shorten every code in hardest_pos_records.txt
+#     python retest_records.py --shorten CODE --time 120     stop after 120 s
 # Shortening every record keeps a limit of 60 s per code (--time changes it).
 #
 # The marks on the board fix the number of moves. The only characters that can be

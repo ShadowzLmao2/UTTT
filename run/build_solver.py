@@ -1,7 +1,7 @@
-# Swaps solve_game.search() for the C version in uttt.c, if it has been built.
+# Swaps solver.search() for the C version in uttt.c, if it has been built.
 # Without the library nothing changes and the Python search is used.
 #
-#     python fast_solve.py     build the library (needs gcc)
+#     python build_solver.py     build the library (needs gcc)
 #
 # Run it again after changing uttt.c.
 import os, sys
@@ -103,7 +103,7 @@ def build() -> None:
 
 def train() -> None:
     import random
-    import solve_game as sg
+    import solver as sg
     from game import Game
     rng = random.Random(1)
     wanted = [34] * 12 + [37] * 3
@@ -127,12 +127,12 @@ class Packed:
 
 
 def install(sg) -> None:
-    # Call with the solve_game module.
+    # Call with the solver module.
     if not os.path.exists(LIBRARY):
         return
     lib = ctypes.CDLL(LIBRARY)
     if not hasattr(lib, "uttt_shorten"):
-        print("uttt.c has changed: run python fast_solve.py to rebuild it.", file=sys.stderr)
+        print("uttt.c has changed: run python build_solver.py to rebuild it.", file=sys.stderr)
         return
     u64, i = ctypes.c_uint64, ctypes.c_int
     weights = load_weights()
@@ -140,7 +140,7 @@ def install(sg) -> None:
         if hasattr(lib, "uttt_set_weights"):
             lib.uttt_set_weights((ctypes.c_int16 * WEIGHT_COUNT)(*weights), WEIGHT_COUNT)
         else:
-            print("Run python fast_solve.py to use the learned weights.", file=sys.stderr)
+            print("Run python build_solver.py to use the learned weights.", file=sys.stderr)
     lib.uttt_init.argtypes = [u64]
     lib.uttt_search.argtypes = [u64] * 4 + [i] * 8 + [CHECK, ctypes.POINTER(i), ctypes.POINTER(u64)]
     size = 0
@@ -197,13 +197,13 @@ def install(sg) -> None:
             sg.probes += done[1]
         if error:
             raise error[0]
-        # solve_game reads the best move at the root from its own table
+        # solver reads the best move at the root from its own table
         key = sg.make_key(*state)
         sg.table[key] = (-1, 1, move)
         return value
 
     def work(position, goal: int) -> tuple[int, int]:
-        # For solve_game.py's threads: (result, positions searched).
+        # For solver.py's threads: (result, positions searched).
         value, _, searched = run(sg.pack(position), goal - 1, goal, CHECK())    # no callback
         return value, searched
 
@@ -250,7 +250,7 @@ def install(sg) -> None:
 
         sg.fast_candidates = candidates
     else:
-        print("uttt.c has changed: run python fast_solve.py to rebuild it.", file=sys.stderr)
+        print("uttt.c has changed: run python build_solver.py to rebuild it.", file=sys.stderr)
 
     if hasattr(lib, "uttt_lookahead"):
         ints = ctypes.POINTER(i)
@@ -273,7 +273,7 @@ def install(sg) -> None:
 
         sg.fast_lookahead = lookahead
     else:
-        print("uttt.c has changed: run python fast_solve.py to rebuild it.", file=sys.stderr)
+        print("uttt.c has changed: run python build_solver.py to rebuild it.", file=sys.stderr)
 
     if hasattr(lib, "uttt_think"):
         ints = ctypes.POINTER(i)
@@ -312,7 +312,7 @@ def install(sg) -> None:
 
         sg.fast_progress = progress
     else:
-        print("uttt.c has changed: run python fast_solve.py to get the progress bars.", file=sys.stderr)
+        print("uttt.c has changed: run python build_solver.py to get the progress bars.", file=sys.stderr)
 
     sg.search = search
     sg.shared = (ready, work, lib.uttt_abort, clear)

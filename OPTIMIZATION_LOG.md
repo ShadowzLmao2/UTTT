@@ -231,3 +231,31 @@ never reassigned, because `search()` holds on to the original objects.
 
 - A second killer move per target board.
 - Smaller `scored` work when there is only one legal move.
+
+## 2026-12-26: faster legal_order() in retest.py
+
+`stuck()` now uses running counts of the marks still to place instead of
+recounting them at every step. On 150 test positions (96 reachable) the codes
+found were identical and it ran about 3.3x faster (29.5 s to 8.9 s, CPython,
+1 core). `legal_order()` is used by `--back` and `--fill`; the solver itself is
+unchanged.
+
+## 2026-12-26: weight training changes (train_weights.py)
+
+- Rounds are 5000 positions (was 2000); test sets 300 (was 100).
+- Each round tests 100%, 50% and 25% of the change from weights.bin and uses the best.
+- The candidate averages the later half of the batch snapshots, not all of them.
+- Back to weights.bin after 2 rounds without a save.
+
+Only checked that it runs (two 300-position rounds, neither saved). Whether it
+saves more often is NOT measured. Before this: 560 rounds, 7 kept, 486 rejected.
+
+## 2026-12-26: cheaper testing in train_weights.py
+
+All 3 step sizes are screened on a third of the test positions; only the best is
+tested on the rest (500 test solves a round instead of 900 with 300 tests).
+
+One run of each training range, 50 s of training from the current weights, 300
+new positions at 34-40 open, total work after/before at full step:
+30-35: 1.038 (2300 positions), 34-40: 1.047 (300), 26-31: 1.018 (12300).
+None beat weights.bin, so the default range is unchanged.

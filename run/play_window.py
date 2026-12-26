@@ -1,6 +1,6 @@
 # pygame window for playing Ultimate Tic-Tac-Toe, with solver hints.
 #
-# Rules live in game.py, solving in solve_game.py. This file only draws and handles input.
+# Rules live in game.py, solving in solver.py. This file only draws and handles input.
 #
 # Flow: main() waits for an event -> changes `game` or a setting -> draw().
 # Solving: Solver runs reaches() in a second process, one move at a time, and puts
@@ -36,19 +36,19 @@ from functools import lru_cache
 # each solver process imports this file again, so stop pygame greeting every time
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame
-import solve_game
-from solve_game import DEFAULT_CORES
-from analyze import from_moves
+import solver
+from solver import DEFAULT_CORES
+from solve_position import from_moves
 from config import auto_draw as AUTO_DRAW, stop_at_win as STOP_AT_WIN, save_evaluations as SAVE_EVALUATIONS, github_evaluations as REPOSITORY
 from config import ai_openings as OPENINGS
 from game import Game, WINS
-from lookahead import SOLVE_SECONDS
-from solve_game import MAX_EMPTIES, encode, playable_empties, position_key, reaches
+from rate_moves import SOLVE_SECONDS
+from solver import MAX_EMPTIES, encode, playable_empties, position_key, reaches
 
 from multiprocessing.pool import AsyncResult, Pool
 from game import Move
-from solve_game import PositionKey
-from fast_solve import DATA
+from solver import PositionKey
+from build_solver import DATA
 
 # How many moves ahead the computer player (I turns it on) and the evaluations look.
 # Each player's turn counts as one. 10 takes about half a second a move; each 2 more is about 10 times slower.
@@ -419,7 +419,7 @@ def print_history(game: Game) -> None:
 
 def print_position(game: Game) -> None:
     # Print the position in the notation from the README: one digit per move, which
-    # solve mode (main.py --solve) accepts.
+    # solve mode (play_terminal.py --solve) accepts.
     moves: list[Move] = []
     old: Game = copy.deepcopy(game)
     while old.history:
@@ -1369,7 +1369,7 @@ def save_estimates() -> None:
     try:
         with gzip.open(ESTIMATES_FILE + ".tmp", "wb") as file:
             # without the C library the deeper searches are skipped, so don't file them as done
-            pickle.dump((ESTIMATES_VERSION, estimates, estimated if solve_game.fast_lookahead else {}, backed), file)
+            pickle.dump((ESTIMATES_VERSION, estimates, estimated if solver.fast_lookahead else {}, backed), file)
         os.replace(ESTIMATES_FILE + ".tmp", ESTIMATES_FILE)
     except OSError as error:
         print(f"Could not save the estimates: {error}")
@@ -1413,7 +1413,7 @@ def report(solving: bool, fraction: float) -> None:
 
 def computer_move(game: Game, depth: int) -> Move:
     # Runs in the opponent's process.
-    from lookahead import choose_move
+    from rate_moves import choose_move
     return choose_move(game, depth, report)
 
 
@@ -1493,14 +1493,14 @@ class Opponent:
         self.pool.join()
 
 
-# How many moves the solver works on at once, one to a core. solve_game.py's default
+# How many moves the solver works on at once, one to a core. solver.py's default
 # is about the number of physical cores.
 SOLVER_CORES: int = DEFAULT_CORES
 
 
 def small_table(size: int) -> None:
     # Runs as each solver process starts: they share the memory limit between them.
-    solve_game.MAX_TABLE = size
+    solver.MAX_TABLE = size
 
 
 class Solver:
@@ -1519,7 +1519,7 @@ class Solver:
         self.newest: PositionKey | None = None  # the position on the board
         self.back: Game                         # a copy that steps back through the game
         # The moves being solved. Each has its move, position, try number and question
-        # (see solve_game.reaches): 0 asks whether the reply can at least draw, and if
+        # (see solver.reaches): 0 asks whether the reply can at least draw, and if
         # so 1 asks whether it can win.
         self.jobs: list[tuple[AsyncResult, tuple[Move, Game, int, int]]] = []
         self.todo: list[tuple[Move, Game, int, int]] = []
@@ -1606,7 +1606,7 @@ class Solver:
         self.pool, self.jobs = self.new_pool(), []
 
     def new_pool(self) -> Pool:
-        return multiprocessing.Pool(SOLVER_CORES, small_table, (solve_game.MAX_TABLE // SOLVER_CORES,))
+        return multiprocessing.Pool(SOLVER_CORES, small_table, (solver.MAX_TABLE // SOLVER_CORES,))
 
     def close(self) -> None:
         self.pool.terminate()
@@ -1674,14 +1674,14 @@ def number(guess: float) -> str:
 
 def evaluate_moves(game: Game, moves: list[Move], depth: int) -> list[tuple[Move, float]]:
     # Runs in the evaluator's process.
-    import lookahead
-    import solve_game
-    if depth > 4 and not solve_game.fast_lookahead:     # too slow without the C library
+    import rate_moves
+    import solver
+    if depth > 4 and not solver.fast_lookahead:     # too slow without the C library
         return []
     tables: list = [{}, {}, {}]
     values: list[tuple[Move, float]] = []
     for move in moves:
-        (kind, score), _ = lookahead.rate(game, move, depth, tables)
+        (kind, score), _ = rate_moves.rate(game, move, depth, tables)
         if abs(kind) == 3:          # certain within this depth
             value = math.copysign(1.0, kind)
         elif kind == 0 and score == 0:

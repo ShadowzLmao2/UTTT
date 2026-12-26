@@ -1,16 +1,16 @@
 # A machine-learned player for the early game. Once 36 open squares are left, the
 # exact solver says who wins with perfect play.
 #
-#     python early_ai.py                        train until you press Q
-#     python early_ai.py train --hours 2 --seconds 30
-#     python early_ai.py simulate 20            play 20 games, then solve each one
-#     python early_ai.py test                   how much better than simple players is it?
+#     python train_early_ai.py                        train until you press Q
+#     python train_early_ai.py train --hours 2 --seconds 30
+#     python train_early_ai.py simulate 20            play 20 games, then solve each one
+#     python train_early_ai.py test                   how much better than simple players is it?
 #
 # What it learns: a number for every way one small board can look (and for how the
 # big board looks). Added up, they guess who will win. It plays the move with the
 # best guess, and after each game every position in it is nudged towards the
 # solver's answer. What it has learned is saved in early_ai_weights.xz, and
-# training carries on from there. Needs the C solver: run python fast_solve.py once.
+# training carries on from there. Needs the C solver: run python build_solver.py once.
 #
 # Each core plays, solves and learns from its own games, all changing one shared
 # set of weights. --cores sets how many to use (all of them unless you say).
@@ -31,11 +31,11 @@ import signal
 import time
 from typing import Any
 
-import lookahead
-import solve_game as sg
+import rate_moves
+import solver as sg
 from game import FULL, Game, Move
-from hardest_pos import keyboard
-from fast_solve import DATA
+from find_hard_positions import keyboard
+from build_solver import DATA
 
 FILE = os.path.join(DATA, "early_ai_weights.xz")
 PATTERNS = 19683                    # ways to fill a small board: 3^9
@@ -82,7 +82,7 @@ def guess(weights: Weights, game: Game) -> float:
 
 
 def choose(weights: Weights, game: Game, explore: float, rng: random.Random) -> Move:
-    moves = lookahead.moves_in(game)
+    moves = rate_moves.moves_in(game)
     if rng.random() < explore:
         return rng.choice(moves)
     best, best_value = moves[0], -math.inf
@@ -141,9 +141,9 @@ def play_task(kind: str, number: int, seed: int, explore: float, open_squares: i
         return choose(shared, game, explore, rng)
 
     def random_player(game: Game) -> Move:
-        return rng.choice(lookahead.moves_in(game))
+        return rng.choice(rate_moves.moves_in(game))
 
-    def simple_player(game: Game) -> Move:     # one move ahead with lookahead.py's hand-made guess
+    def simple_player(game: Game) -> Move:     # one move ahead with rate_moves.py's hand-made guess
         if rng.random() < explore:
             return random_player(game)
 
@@ -152,11 +152,11 @@ def play_task(kind: str, number: int, seed: int, explore: float, open_squares: i
             if game.winner is not None:
                 found = 1e9
             else:
-                found = 0 if game.over else -lookahead.evaluate(game)
+                found = 0 if game.over else -rate_moves.evaluate(game)
             game.undo()
             return found + rng.random()
 
-        return max(lookahead.moves_in(game), key=value)
+        return max(rate_moves.moves_in(game), key=value)
 
     side = number % 2
     players = [ai, ai]
@@ -304,7 +304,7 @@ def main() -> None:
     if args.games is None:
         args.games = 200 if args.mode == "test" else 10
     if sg.shared is None:
-        sys.exit("The C solver is needed, or each game would take far too long: run python fast_solve.py")
+        sys.exit("The C solver is needed, or each game would take far too long: run python build_solver.py")
 
     args.cores = min(args.cores, 60)        # Windows can't wait on more processes
 

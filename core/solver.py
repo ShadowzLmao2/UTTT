@@ -491,19 +491,19 @@ def encode(game: Game, moves: list[Move]) -> str:
     return digits
 
 
-# use the C search (uttt.c) if it has been built, see fast_solve.py
+# use the C search (uttt.c) if it has been built, see build_solver.py
 import sys
 from os.path import abspath, dirname, join
-sys.path.append(join(dirname(abspath(__file__)), "..", "run"))   # fast_solve
-import fast_solve
-shared: tuple[Callable, Callable, Callable, Callable] | None = None     # set by fast_solve: what solve_game.py needs to use threads
-fast_shorten: Callable[..., tuple[list[Move] | None, bool]] | None = None   # set by fast_solve: retest.py's search in C
-fast_progress: Callable[[], tuple[float, int]] | None = None            # set by fast_solve: how far the C search is
-fast_candidates: Callable[..., list] | None = None      # set by fast_solve, for hardest_pos.py
-fast_lookahead: Callable[..., int] | None = None       # set by fast_solve, for lookahead.py
-fast_think: "Callable | None" = None      # the computer player, see lookahead.best_move()
+sys.path.append(join(dirname(abspath(__file__)), "..", "run"))   # build_solver
+import build_solver
+shared: tuple[Callable, Callable, Callable, Callable] | None = None     # set by build_solver: what solver.py needs to use threads
+fast_shorten: Callable[..., tuple[list[Move] | None, bool]] | None = None   # set by build_solver: retest_records.py's search in C
+fast_progress: Callable[[], tuple[float, int]] | None = None            # set by build_solver: how far the C search is
+fast_candidates: Callable[..., list] | None = None      # set by build_solver, for find_hard_positions.py
+fast_lookahead: Callable[..., int] | None = None       # set by build_solver, for rate_moves.py
+fast_think: "Callable | None" = None      # the computer player, see rate_moves.best_move()
 think_value: int = 0      # the rating from the last fast_think()
-fast_solve.install(sys.modules[__name__])
+build_solver.install(sys.modules[__name__])
 
 
 # ---- Solving on several CPU cores ----
@@ -609,7 +609,7 @@ def _ordered(game: Game) -> list[Move]:
 
 
 def solve_parallel(game: Game, cores: int = DEFAULT_CORES) -> tuple[int, Move]:
-    # Same answer format as solve_game.solve_now: (result, (board, cell)).
+    # Same answer format as solver.solve_now: (result, (board, cell)).
     if game.over:
         raise ValueError("the game is already over")
     if cores <= 1 or sg.playable_empties(game) <= SINGLE_CORE_EMPTIES:

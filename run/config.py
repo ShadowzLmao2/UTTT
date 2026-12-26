@@ -6,7 +6,7 @@ display_moves: bool   = False # if True, displays all tracked moves at the end o
 auto_draw: bool  = False # if True, ends the game as a draw once nobody can win (A in the GUI)
 stop_at_win: bool = True # if True, the GUI stops checking other moves once it finds a win
 save_evaluations: bool = True # if True, the GUI keeps its solved results in a file between runs
-github_evaluations: str = "" # "yourname/repository" to keep the GUI's results on GitHub (see gui.py)
+github_evaluations: str = "" # "yourname/repository" to keep the GUI's results on GitHub (see play_window.py)
 
 
 # Openings the computer player in the GUI follows, written as moves from the start of
