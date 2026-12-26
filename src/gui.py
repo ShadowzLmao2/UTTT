@@ -916,7 +916,6 @@ def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool)
     button_spots.clear()
     buttons: tuple[tuple[int, int, str, int, int, bool], ...] = (     # row, column, text, key, modifiers, usable
         (0, 0, "New Game (R)", pygame.K_r, 0, True),
-        (0, 1, "Undo (Ctrl+Z)", pygame.K_z, pygame.KMOD_CTRL, bool(game.history)),
         (1, 0, "Auto (Space)", pygame.K_SPACE, 0, not game.over),
         (1, 1, "Rotate (O)", pygame.K_o, 0, can_turn(game)),
         (2, 0, "Load (L)", pygame.K_l, 0, True),
@@ -926,6 +925,17 @@ def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool)
         draw_button(screen, spot, text, enabled=usable)
         if usable:
             button_spots.append((spot, key, mod))
+
+    # Undo and Redo share one button's space
+    spot = panel_button(0, 1)
+    half: int = (spot.w - px(5)) // 2
+    for text, left, mod, usable in (("Undo", spot.x, pygame.KMOD_CTRL, bool(game.history)),
+                                    ("Redo", spot.right - half, pygame.KMOD_CTRL | pygame.KMOD_SHIFT,
+                                     len(record) > len(game.history))):
+        part: pygame.Rect = pygame.Rect(left, spot.y, half, spot.h)
+        draw_button(screen, part, text, enabled=usable)
+        if usable:
+            button_spots.append((part, pygame.K_z, mod))
 
     spot = panel_button(2, 1)       # the settings button: a gear and its name
     name: pygame.Surface = get_font(px(21)).render("Settings", True, INK)
@@ -1934,10 +1944,16 @@ def main() -> None:
             elif event.key == pygame.K_z and event.mod & (pygame.KMOD_CTRL | pygame.KMOD_META):
                 if ai_side == BOTH:     # or it would just play the move again
                     ai_side = None
-                game.undo()
-                # against the computer, go back to your own turn
-                while game.history and game.player == ai_side:
+                if event.mod & pygame.KMOD_SHIFT:       # redo
+                    go_to(game, len(game.history) + 1)
+                    # against the computer, go forward to your own turn
+                    while len(game.history) < len(record) and game.player == ai_side:
+                        go_to(game, len(game.history) + 1)
+                else:
                     game.undo()
+                    # against the computer, go back to your own turn
+                    while game.history and game.player == ai_side:
+                        game.undo()
             elif event.key in ARROWS:
                 cursor = move_cursor(game, cursor, event.key)
             elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):

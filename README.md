@@ -77,6 +77,7 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | O | Rotate Board, when the button is showing |
 | Page Up / Page Down | Scroll the Moves list |
 | Ctrl+Z | Undo |
+| Ctrl+Shift+Z | Redo |
 | R | Restart |
 | Space | Auto move: the move with the best evaluation. A proven draw is only taken if no move that could still win is rated as high (ties are picked at random) |
 | L | Load a position from its code |
@@ -109,8 +110,8 @@ With top left on, only one of each set of rotated or mirrored moves is highlight
 
 - The AI looks `AI_DEPTH` moves ahead (14 to start with, set at the top of `gui.py`).
 - Once 30 or fewer squares are open, it solves exactly if it can within 5 seconds.
-- Undo goes back to your own turn.
-- When the AI plays both sides, undoing or clicking the history switches it off.
+- Undo goes back to your own turn, and redo goes forward to it.
+- When the AI plays both sides, undoing, redoing or clicking the history switches it off.
 - Turn hints off (H) so the results do not give the answers away.
 
 The solver first checks every move for a win, so wins show early. A move that is not one says "No Win" until it is known to be a draw or a loss.
