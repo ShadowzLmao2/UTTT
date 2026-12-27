@@ -35,13 +35,13 @@ from collections.abc import Callable, Iterator
 import solver as sg
 from solve_position import from_moves
 from game import FULL, WINS, Game
-from hardPos import (candidate, keyboard, load_records, measure, moves_of, parse_order, repeat_key,
+from find_hard_positions import (candidate, keyboard, load_records, measure, moves_of, parse_order, repeat_key,
                          save_record, share_done, timing, write_records)
 import multiprocessing
 import os
 from collections.abc import Callable
 from game import Game, Move, WINS, FULL
-from hardPos import RECORDS, keyboard, load_records, write_records
+from find_hard_positions import RECORDS, keyboard, load_records, write_records
 
 
 class Quit(Exception):
@@ -441,7 +441,7 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
                     if own >= above or solved >= tries:
                         break
                 # Removing marks gives only a few positions. If none was enough, change
-                # the last moves of hard records, as hardPos.py does.
+                # the last moves of hard records, as find_hard_positions.py does.
                 if own < above:
                     records = load_records()
                     parents: list = [moves_of(records[n][2]) for n in [*sources, number] if n in records]

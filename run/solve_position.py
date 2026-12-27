@@ -146,7 +146,7 @@ def from_board() -> Game:
 
 # Run report(), stopping it if q is pressed.
 def report_until_q(game: Game, cores: int) -> None:
-    import hardPos as hardest     # it imports this file
+    import find_hard_positions as hardest     # it imports this file
     plain = sg.check_in
     with hardest.keyboard() as pressed:
         def check_in() -> None:

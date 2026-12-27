@@ -16,19 +16,19 @@
 
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
+import sys
 import time
 import urllib.error
 import urllib.request
 import base64
 import copy
-import re
 import gzip
 import json
 import math
 import multiprocessing
+import os
 import pickle
 import random
-import signal
 from collections.abc import MutableMapping, MutableSequence
 from functools import lru_cache
 
@@ -40,7 +40,7 @@ from solver import DEFAULT_CORES
 from solve_position import from_moves
 from config import auto_draw as AUTO_DRAW, stop_at_win as STOP_AT_WIN, save_evaluations as SAVE_EVALUATIONS, github_evaluations as REPOSITORY
 from config import ai_openings as OPENINGS
-from game import Game, WINS, FULL
+from game import Game, WINS
 from rate_moves import SOLVE_SECONDS
 from solver import MAX_EMPTIES, encode, playable_empties, position_key, reaches
 
@@ -164,11 +164,10 @@ def draw_mark(screen: pygame.Surface, colors: Palette, player: int, rect: pygame
         pygame.draw.circle(screen, colors[1], r.center, r.w // 2 + px(2), width)
 
 
-def draw_boards(screen: pygame.Surface, game: Game, colors: Palette, blind: bool, best: list[Move],
-                whole: bool = False) -> None:
+def draw_boards(screen: pygame.Surface, game: Game, colors: Palette, blind: bool, best: list[Move]) -> None:
     # Draw the nine boards, and outline the moves in `best`.
     screen.fill(PAPER)
-    moves: list[Move] = legal_moves(game) if whole else view_moves(game)    # whole boards only
+    moves: list[Move] = view_moves(game)
     symmetric: bool = len(moves) < len(legal_moves(game))   # then highlight squares, not boards
     # Each board, back to front: highlight, grid lines, marks, then the winner's big mark.
     for board in range(9):
@@ -236,9 +235,6 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
     global PAPER, INK, FAINT, SCALE, CELL, GAP, BOARD, LEFT, TOP
     PAPER, INK, FAINT = THEMES[dark]
     colors: Palette = COLORS[blind, dark]
-    if editor is not None:
-        draw_editor(screen, editor, colors, blind)
-        return
     results: Results = view_results(game)
     moves: list[Move] = view_moves(game)
     value: int | None = position_value(game)
@@ -396,11 +392,7 @@ def turn(game: Game) -> Game:
     while old.history:
         old, move = last_move(old)
         moves.append(move)
-    marks: list[list[int]] = [[0] * 9, [0] * 9]
-    for p in (0, 1):
-        for b in range(9):
-            marks[p][squares[b]] = sum(1 << squares[i] for i in range(9) if old.marks[p][b] >> i & 1)
-    turned: Game = build_position(marks, old.player, None if old.target is None else squares[old.target])
+    turned: Game = Game()
     for b, c in reversed(moves):
         turned.play(squares[b], squares[c])
     # set afterwards, or auto draw would refuse moves made while it was off
@@ -417,46 +409,20 @@ def print_history(game: Game) -> None:
         old, move = last_move(old)
         moves.append(move)
     print("\nMove History")
-    if set_up(old):
-        print("From the position " + position_code(old))
     print(" ".join(f"{board + 1}-{cell + 1}" for board, cell in reversed(moves)) or "No moves yet",
           flush=True)
 
 
-def print_digit_code(game: Game) -> None:
-    # For a position set up by hand: look for moves that reach it from an empty
-    # board, and print their code.
-    from retest_records import shorten
-    x: int
-    o: int
-    x, o = (sum(bin(marks).count("1") for marks in side) for side in game.marks)
-    code: str = ""
-    proven: bool = True
-    if x - o == game.player:        # X moves first, so the counts decide whose turn it is
-        code, proven = shorten("", 10, game)
-    if code:
-        print("Digit code: " + code, flush=True)
-    else:
-        why: str = "no game leads to this position" if proven else "none found in 10 seconds"
-        print(f"Digit code: {why}", flush=True)
-
-
 def print_position(game: Game) -> None:
     # Print the position in the notation from the README: one digit per move, which
-    # solve mode (play_terminal.py --solve) accepts. A position set up by hand also
-    # gets its board code, which "Load" accepts.
+    # solve mode (play_terminal.py --solve) accepts.
     moves: list[Move] = []
     old: Game = copy.deepcopy(game)
     while old.history:
         old, move = last_move(old)
         moves.append(move)
     print("\nCurrent Position")
-    if set_up(old):     # no list of moves leads here from an empty board
-        print("Board code: " + position_code(game), flush=True)
-        # can take a few seconds, so in another process to keep the window responding
-        multiprocessing.Process(target=print_digit_code, args=(game,), daemon=True).start()
-    else:
-        print(encode(Game(), moves[::-1]) or "No moves yet", flush=True)
+    print(encode(Game(), moves[::-1]) or "No moves yet", flush=True)
 
 
 def panel_left() -> int:     # where the right-hand panel starts
@@ -774,8 +740,6 @@ def read_openings(lines: list[str]) -> list[list[Move]]:
 
 def opening_move(game: Game, openings: list[list[Move]]) -> Move | None:
     # The next move of the first opening that the game has followed so far.
-    if set_up(start_of(game)):
-        return None
     moves: list[Move] = moves_of_game(game)
     for line in openings:
         if len(line) > len(moves) and line[:len(moves)] == moves and game.is_legal(*line[len(moves)]):
@@ -956,7 +920,8 @@ def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool)
             mark: pygame.Surface = get_font(px(30)).render("XO"[player], True, colors[player])
             screen.blit(mark, mark.get_rect(center=(across, bar.centery)))
         pygame.draw.rect(screen, FAINT, bar, px(1), border_radius=px(5))
-        end: int = bar.centerx + round(lead * bar.w / 2)
+        # a square root, as most leads are small and would hardly show otherwise
+        end: int = bar.centerx + round(math.copysign(math.sqrt(abs(lead)), lead) * bar.w / 2)
         if end != bar.centerx:
             pygame.draw.rect(screen, ahead, (min(bar.centerx, end), bar.y + px(2),
                                              abs(end - bar.centerx), bar.h - px(4)))
@@ -967,6 +932,7 @@ def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool)
         (0, 0, "New Game (R)", pygame.K_r, 0, True),
         (1, 0, "Auto (Space)", pygame.K_SPACE, 0, not game.over),
         (1, 1, "Rotate (O)", pygame.K_o, 0, can_turn(game)),
+        (2, 0, "Load (L)", pygame.K_l, 0, True),
         (2, 1, "", pygame.K_ESCAPE, 0, True))       # settings: drawn below
     for row, column, text, key, mod, usable in buttons:
         spot: pygame.Rect = panel_button(row, column)
@@ -984,12 +950,6 @@ def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool)
         draw_button(screen, part, text, enabled=usable)
         if usable:
             button_spots.append((part, pygame.K_z, mod))
-
-    spot = panel_button(2, 0)       # Load and Edit share one button's space
-    for text, left, key in (("Load", spot.x, pygame.K_l), ("Edit", spot.right - half, pygame.K_e)):
-        part = pygame.Rect(left, spot.y, half, spot.h)
-        draw_button(screen, part, text)
-        button_spots.append((part, key, 0))
 
     spot = panel_button(2, 1)       # the settings button: a gear and its name
     name: pygame.Surface = get_font(px(21)).render("Settings", True, INK)
@@ -1110,7 +1070,7 @@ def load_position(code: str) -> Game | None:
     try:
         if not code:
             raise ValueError("type or paste a code first")
-        loaded: Game = from_code(code)
+        loaded: Game = from_moves(code)
     except ValueError as error:
         entry, entry_error = code, str(error)
         return None
@@ -1152,607 +1112,6 @@ def draw_entry(screen: pygame.Surface) -> None:
         screen.blit(label, label.get_rect(midtop=(box.centerx, box.y + px(16 + i * 30))))
     hint: pygame.Surface = get_font(px(20)).render("Ctrl+V: Paste    Enter: Load    Esc: Cancel", True, INK)
     screen.blit(hint, hint.get_rect(midbottom=(box.centerx, box.bottom - px(14))))
-
-
-# ---- Setting up positions ----
-# A position that was set up by hand has no moves leading to it, so it is written
-# as 83 characters: the 81 squares, board by board (x, o or .), then who is to
-# move (x or o), then the board to play in (1-9, or 0 for any).
-POSITION_CODE: str = r"[xo.]{81}[xo][0-9]"
-
-
-def build_position(marks: list[list[int]], player: int, target: int | None) -> Game:
-    # A game that starts from these marks. ValueError if it could not be a position.
-    game: Game = Game()
-    for board in range(9):
-        game.marks[0][board], game.marks[1][board] = marks[0][board], marks[1][board]
-        lines: list[bool] = [WINS[marks[p][board]] for p in (0, 1)]
-        if all(lines):
-            raise ValueError(f"board {board + 1} has a line for both X and O")
-        for p in (0, 1):
-            if lines[p]:
-                game.won[p] |= 1 << board
-        if any(lines) or marks[0][board] | marks[1][board] == FULL:
-            game.closed |= 1 << board
-    if WINS[game.won[0]] and WINS[game.won[1]]:
-        raise ValueError("X and O can't both have won the game")
-    for p in (0, 1):
-        if WINS[game.won[p]]:
-            game.winner = p
-    game.player = player
-    # a closed board can't be played in, so the player may go anywhere
-    game.target = None if target is None or game.closed >> target & 1 else target
-    return game
-
-
-# Positions the reachability check looks at before it gives up
-REACH_LIMIT: int = 60000
-
-
-@lru_cache(maxsize=256)
-def reachable(marks: tuple[tuple[int, ...], tuple[int, ...]], player: int, target: int | None) -> bool | None:
-    # Could a game from the empty board arrive here? None if it takes too long to
-    # tell. It takes moves back one at a time until the board is empty, or until
-    # there is no move that could have been the latest one.
-    seen: set[tuple] = set()
-
-    class TooLong(Exception):
-        pass
-
-    def open_board(x: int, o: int) -> bool:
-        return not WINS[x] and not WINS[o] and x | o != FULL
-
-    def enough_free_moves(boards: list[list[int]], mover: int, aim: int | None) -> bool:
-        # A move to cell c sends the opponent to board c. While c is open they
-        # have to answer there, and any other move there needs a free choice.
-        closed: list[bool] = [not open_board(boards[0][b], boards[1][b]) for b in range(9)]
-        for q in (0, 1):
-            sent: list[int] = [sum(boards[1 - q][b] >> c & 1 for b in range(9)) for c in range(9)]
-            extra: int = 0      # moves by q in open boards that nothing sent them to
-            for c in range(9):
-                if closed[c]:
-                    continue
-                answered: int = sent[c] - (q == mover and aim == c)
-                spare: int = bin(boards[q][c]).count("1") - answered
-                if spare < 0:
-                    return False
-                extra += spare
-            # free choices come from being sent to a closed board, and X's first move
-            if extra > sum(sent[c] for c in range(9) if closed[c]) + (q == 0):
-                return False
-        return True
-
-    def search(boards: list[list[int]], mover: int, aim: int | None) -> bool:
-        x: int = sum(bin(m).count("1") for m in boards[0])
-        o: int = sum(bin(m).count("1") for m in boards[1])
-        if x - o != mover:      # X is one ahead exactly when it is O's turn
-            return False
-        if x == 0:
-            return aim is None
-        key: tuple = (tuple(boards[0]), tuple(boards[1]), aim)
-        if key in seen:
-            return False
-        seen.add(key)
-        if len(seen) > REACH_LIMIT:
-            raise TooLong
-        if not enough_free_moves(boards, mover, aim):
-            return False
-        last: int = 1 - mover
-        # the cell of the latest move is the board being aimed at, or a closed one
-        cells: list[int] = [aim] if aim is not None else \
-            [c for c in range(9) if not open_board(boards[0][c], boards[1][c])]
-        for cell in cells:
-            for board in range(9):
-                if not boards[last][board] >> cell & 1:
-                    continue
-                boards[last][board] ^= 1 << cell
-                found: bool = False
-                # before that move, its board was open and nobody had won the game
-                if open_board(boards[0][board], boards[1][board]):
-                    over: bool = any(WINS[sum(1 << b for b in range(9) if WINS[boards[p][b]])] for p in (0, 1))
-                    if not over:    # it was sent to this board, or had a free choice
-                        found = search(boards, last, board) or search(boards, last, None)
-                boards[last][board] ^= 1 << cell
-                if found:
-                    return True
-        return False
-
-    if target is not None and not open_board(marks[0][target], marks[1][target]):
-        return False
-    try:
-        return search([list(marks[0]), list(marks[1])], player, target)
-    except TooLong:
-        return None
-
-
-# A whole board can be marked in the editor without saying what is in it
-CLAIMS: tuple[str, str, str] = ("X won", "O won", "Draw")
-FILL_SECONDS: float = 1.0   # how long to look for a reachable way to fill them in
-
-
-@lru_cache(maxsize=512)
-def fillings(claim: int, x: int, o: int) -> list[tuple[int, int]]:
-    # Every way a board holding at least x and o could have ended as `claim`.
-    found: list[tuple[int, int]] = []
-    for a in range(FULL + 1):
-        if a & x != x or a & o:
-            continue
-        for b in range(FULL + 1):
-            if b & o != o or a & b:
-                continue
-            if claim == 2:
-                fits: bool = a | b == FULL and not WINS[a] and not WINS[b]
-            else:       # a line for the winner, made by their last move there
-                mine, theirs = (a, b) if claim == 0 else (b, a)
-                fits = WINS[mine] and not WINS[theirs] and \
-                    any(mine >> c & 1 and not WINS[mine ^ 1 << c] for c in range(9))
-            if fits:
-                found.append((a, b))
-    return found
-
-
-def shortfall(marks: list[list[int]], player: int, target: int | None) -> int:
-    # How far the marks are from passing the counting tests in reachable().
-    closed: list[bool] = [WINS[marks[0][b]] or WINS[marks[1][b]] or marks[0][b] | marks[1][b] == FULL
-                          for b in range(9)]
-    total: list[int] = [sum(bin(m).count("1") for m in marks[p]) for p in (0, 1)]
-    wrong: int = 2 * abs(total[0] - total[1] - player)
-    for q in (0, 1):
-        sent: list[int] = [sum(marks[1 - q][b] >> c & 1 for b in range(9)) for c in range(9)]
-        extra: int = 0
-        for c in range(9):
-            if not closed[c]:
-                spare: int = bin(marks[q][c]).count("1") - sent[c] + (q == player and target == c)
-                wrong += max(0, -spare)
-                extra += max(0, spare)
-        wrong += max(0, extra - sum(sent[c] for c in range(9) if closed[c]) - (q == 0))
-    return wrong
-
-
-@lru_cache(maxsize=256)
-def fill_in(marks: tuple[tuple[int, ...], tuple[int, ...]], claims: tuple[int | None, ...],
-            player: int, target: int | None) -> tuple[list[list[int]], bool | None]:
-    # Choose what is inside the marked boards so that a game could reach the
-    # position. Returns the marks, and True if they are reachable, False if they
-    # can't be, or None if no way was found in time. Other boards stay as they are.
-    filled: list[list[int]] = [list(marks[0]), list(marks[1])]
-    boards: list[int] = [b for b in range(9) if claims[b] is not None]
-    if not boards:
-        try:
-            build_position(filled, player, target)
-        except ValueError:
-            return filled, False
-        return filled, reachable(marks, player, target)
-    choices = {b: fillings(claims[b], marks[0][b], marks[1][b]) for b in boards}
-    pick = random.Random(0)     # the same position always fills the same way
-
-    def put(board: int, filling: tuple[int, int]) -> None:
-        filled[0][board], filled[1][board] = filling
-
-    for b in boards:
-        put(b, pick.choice(choices[b]))
-    score: int = shortfall(filled, player, target)
-    end: float = time.monotonic() + FILL_SECONDS
-    stuck: int = 0
-    while time.monotonic() < end:
-        if score == 0:
-            try:
-                build_position(filled, player, target)
-            except ValueError:
-                return filled, False    # the boards as marked can't be a game
-            if reachable((tuple(filled[0]), tuple(filled[1])), player, target):
-                return filled, True
-            stuck = 1000        # passes the counts but no game gets there: start again
-        if stuck >= 300:
-            for b in boards:
-                put(b, pick.choice(choices[b]))
-            score, stuck = shortfall(filled, player, target), 0
-            continue
-        board: int = pick.choice(boards)
-        old: tuple[int, int] = filled[0][board], filled[1][board]
-        put(board, pick.choice(choices[board]))
-        new: int = shortfall(filled, player, target)
-        stuck = 0 if new < score else stuck + 1
-        if new <= score:
-            score = new
-        else:
-            put(board, old)
-    return filled, None
-
-
-ADD_SECONDS: float = 6.0   # how long the Fill in button looks for fewer added marks
-LINE_MASKS: tuple[int, ...] = (7, 56, 448, 73, 146, 292, 273, 84)
-
-
-def play_towards(marks: tuple[tuple[int, ...], tuple[int, ...]], claims: tuple[int | None, ...],
-                 player: int, target: int | None) -> list[list[int]] | None:
-    # Find a game holding every mark placed by hand, with the marked boards ending
-    # as marked, that adds as few other marks as possible. It follows the most
-    # promising games a move at a time (a beam search), then tries again wider.
-    ends: list[int | None] = list(claims)
-    for b in range(9):      # boards already finished by hand count as marked
-        for p in (0, 1):
-            if ends[b] is None and WINS[marks[p][b]]:
-                ends[b] = p
-        if ends[b] is None and marks[0][b] | marks[1][b] == FULL:
-            ends[b] = 2
-    marked: int = sum(1 << b for b in range(9) if ends[b] is not None)
-
-    def progress(board: int, x: int, o: int) -> int:     # how near a board is to its end
-        end: int | None = ends[board]
-        if end is None:
-            return 0
-        if end == 2:
-            return bin(x | o).count("1")
-        mine, theirs = (x, o) if end == 0 else (o, x)
-        if WINS[mine]:
-            return 9
-        return 2 * max((bin(mine & line).count("1") for line in LINE_MASKS if not theirs & line), default=0)
-
-    pick = random.Random(0)
-    best: list[list[int]] | None = None
-    fewest: int = 82
-    stop: float = time.monotonic() + ADD_SECONDS
-    width: int = 200
-    while time.monotonic() < stop:
-        # score, extra marks, x, o, closed boards, target, boards won by each
-        beam: list[tuple] = [(0.0, 0, (0,) * 9, (0,) * 9, 0, None, (0, 0))]
-        for turn_number in range(81):
-            p: int = turn_number & 1
-            found: dict[tuple, tuple] = {}
-            for _, extra, x, o, closed, aim, won in beam:
-                mine, theirs = (x, o) if p == 0 else (o, x)
-                for b in range(9) if aim is None else (aim,):
-                    if closed >> b & 1:
-                        continue
-                    end: int | None = ends[b]
-                    empty: int = FULL & ~(x[b] | o[b] | marks[1 - p][b])
-                    for c in range(9):
-                        if not empty >> c & 1:
-                            continue
-                        new: int = mine[b] | 1 << c
-                        wins: bool = WINS[new]
-                        full: bool = not wins and new | theirs[b] == FULL
-                        if wins and end != p or full and end != 2:
-                            continue
-                        added: int = extra + (end is None and not marks[p][b] >> c & 1)
-                        if added >= fewest:
-                            continue
-                        grown: tuple[int, ...] = mine[:b] + (new,) + mine[b + 1:]
-                        nx, no = (grown, o) if p == 0 else (x, grown)
-                        now_closed: int = closed | (wins or full) << b
-                        now_won: tuple[int, int] = won
-                        if wins:
-                            now_won = (won[0] | 1 << b, won[1]) if p == 0 else (won[0], won[1] | 1 << b)
-                        now_aim: int | None = None if now_closed >> c & 1 else c
-                        if (1 - p == player and now_aim == target and now_closed == marked
-                                and all(marks[q][i] & ~(nx, no)[q][i] == 0 for q in (0, 1) for i in range(9))):
-                            best, fewest = [list(nx), list(no)], added
-                            continue
-                        if WINS[now_won[p]]:    # the game is over
-                            continue
-                        key: tuple = nx, no, now_aim
-                        if key in found or added >= fewest:
-                            continue
-                        near: int = sum(progress(i, nx[i], no[i]) for i in range(9))
-                        held: int = sum(bin(marks[q][i] & (nx, no)[q][i]).count("1")
-                                        for q in (0, 1) for i in range(9))
-                        score: float = 6 * added - 2 * near - 8 * held + 6 * pick.random()
-                        found[key] = score, added, nx, no, now_closed, now_aim, now_won
-            if not found or time.monotonic() >= stop:
-                break
-            beam = sorted(found.values(), key=lambda state: state[0])[:width]
-        width *= 3
-    return best
-
-
-@lru_cache(maxsize=64)
-def complete(marks: tuple[tuple[int, ...], tuple[int, ...]], claims: tuple[int | None, ...],
-             player: int, target: int | None) -> tuple[list[list[int]], bool | None]:
-    # fill_in(), and if the other boards can't stay as they are, add marks to them.
-    filled, found = fill_in(marks, claims, player, target)
-    if found:
-        return filled, found
-    played: list[list[int]] | None = play_towards(marks, claims, player, target)
-    return (played, True) if played else (filled, found)
-
-
-def position_code(game: Game) -> str:
-    squares: str = "".join("x" if game.marks[0][b] >> c & 1 else "o" if game.marks[1][b] >> c & 1 else "."
-                           for b in range(9) for c in range(9))
-    return squares + "xo"[game.player] + str(0 if game.target is None else game.target + 1)
-
-
-def from_code(code: str) -> Game:
-    # Read either kind of code: the moves of a game, or a position set up by hand.
-    code = "".join(code.split()).lower()
-    if not re.fullmatch(POSITION_CODE, code):
-        return from_moves(code)
-    marks: list[list[int]] = [[sum(1 << c for c in range(9) if code[b * 9 + c] == mark) for b in range(9)]
-                              for mark in "xo"]
-    target: int = int(code[82])
-    return build_position(marks, "xo".index(code[81]), target - 1 if target else None)
-
-
-def start_of(game: Game) -> Game:
-    # The position before every move in the history.
-    start: Game = copy.deepcopy(game)
-    while start.history:
-        start.undo()
-    return start
-
-
-def set_up(start: Game) -> bool:
-    # True if this is not where a normal game starts.
-    return any(any(boards) for boards in start.marks) or start.player != 0 or start.target is not None
-
-
-class Editor:
-    # A position being set up. Nothing changes in the game until Done.
-
-    def __init__(self, game: Game) -> None:
-        self.marks: list[list[int]] = [list(game.marks[0]), list(game.marks[1])]
-        self.player: int = game.player
-        self.target: int | None = game.target
-        # 0 places X, 1 places O, None erases, and 3 to 5 mark a whole board (CLAIMS)
-        self.brush: int | None = 0
-        self.claims: list[int | None] = [None] * 9
-        self.results: dict[tuple, tuple[list[list[int]], bool | None]] = {}    # from the Checker
-        self.waiting: bool = False      # Done was pressed before the answer arrived
-        self.filling: tuple | None = None   # the question the Fill in button asked
-        self.note: str = ""                 # what the button did
-        self.undone: list[tuple] = []   # earlier states, for undo
-        self.redone: list[tuple] = []   # undone states, for redo
-        self.error: str = ""
-
-    def preview(self) -> Game:
-        # What to draw, even while the position is not yet a possible one.
-        game: Game = Game()
-        game.marks = [list(self.marks[0]), list(self.marks[1])]
-        for board in range(9):
-            claim: int | None = self.claims[board]
-            if claim is not None:       # its squares are left for fill_in()
-                game.marks[0][board] = game.marks[1][board] = 0
-                game.closed |= 1 << board
-                if claim < 2:
-                    game.won[claim] |= 1 << board
-                continue
-            for p in (0, 1):
-                if WINS[self.marks[p][board]]:
-                    game.won[p] |= 1 << board
-                    game.closed |= 1 << board
-            if self.marks[0][board] | self.marks[1][board] == FULL:
-                game.closed |= 1 << board
-        game.player = self.player
-        game.target = None if self.target is None or game.closed >> self.target & 1 else self.target
-        return game
-
-    def state(self) -> tuple:
-        # Everything about the position that undo brings back.
-        return tuple(self.marks[0]), tuple(self.marks[1]), tuple(self.claims), self.player, self.target
-
-    def changed_from(self, before: tuple) -> None:
-        # Remember `before` if something changed. A new change ends the redo line.
-        if self.state() != before:
-            self.undone.append(before)
-            self.redone.clear()
-
-    def step(self, take: list[tuple], give: list[tuple]) -> None:
-        # Undo or redo: move to the last state in `take`, keeping this one in `give`.
-        if take:
-            give.append(self.state())
-            x, o, claims, self.player, self.target = take.pop()
-            self.marks, self.claims = [list(x), list(o)], list(claims)
-
-    def add_marks(self, filled: list[list[int]], found: bool | None) -> None:
-        # Put what the Fill in button found on the boards, where undo can take it off.
-        question: tuple | None = self.filling
-        self.filling = None
-        if question != self.question():
-            return
-        if not found:
-            self.note = "Fill in found no way"
-            return
-        before: tuple = self.state()
-        added: int = 0
-        for board in range(9):
-            if self.claims[board] is None:
-                for p in (0, 1):
-                    added += bin(filled[p][board] & ~self.marks[p][board]).count("1")
-                    self.marks[p][board] = filled[p][board]
-        self.changed_from(before)
-        self.results[self.question()] = filled, True
-        self.note = f"Added {added} marks" if added else "No extra marks needed"
-
-    def place(self, square: Move, brush: int | None) -> None:
-        before: tuple = self.state()
-        self.filling, self.note = None, ""
-        self.change(square, brush)
-        self.changed_from(before)
-
-    def change(self, square: Move, brush: int | None) -> None:
-        board, cell = square
-        self.error, self.waiting = "", False
-        if brush is not None and brush >= 3:
-            claim: int | None = None if self.claims[board] == brush - 3 else brush - 3
-            self.claims[board] = claim
-            # keep the marks already there, unless the board couldn't end that way
-            if claim is not None and not fillings(claim, self.marks[0][board], self.marks[1][board]):
-                self.marks[0][board] = self.marks[1][board] = 0
-            return
-        self.claims[board] = None
-        had: bool = brush is not None and bool(self.marks[brush][board] >> cell & 1)
-        for p in (0, 1):
-            self.marks[p][board] &= ~(1 << cell)
-        if brush is not None and not had:      # clicking the same mark again removes it
-            self.marks[brush][board] |= 1 << cell
-
-    def question(self) -> tuple:
-        # What complete() is asked about the position as it stands.
-        return ((tuple(self.marks[0]), tuple(self.marks[1])), tuple(self.claims),
-                self.player, self.preview().target)
-
-    def filled(self) -> tuple[list[list[int]], bool | None] | None:
-        # The marks with the whole boards filled in, and whether a game can get
-        # there. None while that is still being worked out.
-        return self.results.get(self.question())
-
-    def press(self, action: str, value: int | None) -> Game | None:
-        # A button of the editor. Returns the new game once Done succeeds.
-        self.error, self.waiting, self.filling, self.note = "", False, None, ""
-        if action == "fill":
-            self.filling = self.question()
-            return None
-        before: tuple = self.state()
-        if action == "undo":
-            self.step(self.undone, self.redone)
-            return None
-        if action == "redo":
-            self.step(self.redone, self.undone)
-            return None
-        if action == "brush":
-            self.brush = value
-        elif action == "player":
-            self.player = value or 0
-        elif action == "target":
-            self.target = value
-        elif action == "clear":
-            self.marks, self.player, self.target = [[0] * 9, [0] * 9], 0, None
-            self.claims = [None] * 9
-        self.changed_from(before)
-        if action == "done":
-            answer: tuple[list[list[int]], bool | None] | None = self.filled()
-            if answer is None and any(claim is not None for claim in self.claims):
-                self.waiting = True     # marked boards have nothing in them yet
-                return None
-            try:
-                return build_position(answer[0] if answer else self.marks, self.player, self.target)
-            except ValueError as error:
-                self.error = str(error)
-        return None
-
-
-class Checker:
-    # Runs complete() in another process, so editing carries on while it searches.
-
-    def __init__(self) -> None:
-        self.pool: Pool = multiprocessing.Pool(1, lower_priority)
-        self.job: AsyncResult | None = None
-        self.asked: tuple[Editor, tuple, bool]     # who, what, and if Fill in asked
-
-    def update(self, edit: Editor | None) -> bool:
-        # Collect and start work. True if there is a new answer.
-        new: bool = False
-        if self.job and self.job.ready():
-            asker, question, fill = self.asked
-            if not fill:
-                asker.results[question] = self.job.get()
-            elif asker.filling == question:
-                asker.add_marks(*self.job.get())
-            self.job, new = None, True
-        # one search at a time: once it ends, the position as it is now is next
-        if edit and not self.job:
-            if edit.filling:
-                self.asked = edit, edit.filling, True
-                self.job = self.pool.apply_async(complete, edit.filling)
-            elif edit.question() not in edit.results:
-                self.asked = edit, edit.question(), False
-                self.job = self.pool.apply_async(fill_in, edit.question())
-        return new
-
-    def close(self) -> None:
-        self.pool.terminate()
-        self.pool.join()
-
-
-editor: Editor | None = None    # the position editor, None when it is closed
-editor_spots: list[tuple[pygame.Rect, str, int | None]] = []
-
-
-def draw_editor(screen: pygame.Surface, edit: Editor, colors: Palette, blind: bool) -> None:
-    global SCALE, CELL, GAP, BOARD, LEFT, TOP
-    width: int
-    height: int
-    width, height = screen.get_size()
-    fit(width, height)
-    canvas: pygame.Surface = pygame.Surface((width * SMOOTH, height * SMOOTH), 0, 32)
-    SCALE *= SMOOTH
-    CELL *= SMOOTH
-    GAP *= SMOOTH
-    BOARD *= SMOOTH
-    LEFT *= SMOOTH
-    TOP *= SMOOTH
-    preview: Game = edit.preview()
-    answer: tuple[list[list[int]], bool | None] | None = edit.filled()
-    found: bool | None = answer[1] if answer else None
-    draw_boards(canvas, preview, colors, blind, [], whole=True)
-    screen.blit(pygame.transform.smoothscale(canvas, (width, height)), (0, 0))
-    fit(width, height)
-    for board in range(9):      # a drawn board has no big mark to show it
-        if edit.claims[board] == 2:
-            drawn: pygame.Surface = get_font(px(48)).render("Draw", True, INK)
-            screen.blit(drawn, drawn.get_rect(center=board_rect(board).center))
-
-    title: pygame.Surface = get_font(px(26 if compact else 34)).render("Set up a position", True, INK)
-    screen.blit(title, title.get_rect(center=(LEFT + (BOARD * 3 + GAP * 2) // 2,
-                                              TOP - px(30 if compact else 60))))
-    editor_spots.clear()
-    x: int = panel_left()
-    y: int = side_top()
-
-    def write(text: str, color: Color, size: int = 24, step: int = 24) -> None:
-        nonlocal y
-        screen.blit(get_font(px(size)).render(text, True, color), (x, y))
-        y += px(step)
-
-    def buttons(choices: list[tuple[str, str, int | None, bool]], per_row: int) -> None:
-        # (text, action, value, selected), in rows of equal buttons
-        nonlocal y
-        wide: int = (px(214) - px(4) * (per_row - 1)) // per_row
-        for i, (text, action, value, selected) in enumerate(choices):
-            spot: pygame.Rect = pygame.Rect(x + i % per_row * (wide + px(4)), y + i // per_row * px(36),
-                                            wide, px(32))
-            draw_button(screen, spot, text, selected)
-            editor_spots.append((spot, action, value))
-        y += px(36) * ((len(choices) + per_row - 1) // per_row) + px(8)
-
-    write("Place", INK)
-    buttons([(text, "brush", value, edit.brush == value)
-             for text, value in (("X", 0), ("O", 1), ("Erase", None))], 3)
-    write("Whole board", INK)
-    buttons([(text, "brush", 3 + i, edit.brush == 3 + i) for i, text in enumerate(CLAIMS)], 3)
-    write("To move", INK)
-    buttons([("XO"[p], "player", p, edit.player == p) for p in (0, 1)], 2)
-    write("Play in board", INK)
-    buttons([("Any board", "target", None, preview.target is None)], 1)
-    buttons([(str(b + 1), "target", b, preview.target == b) for b in range(9)], 3)
-    buttons([("Fill in (F)", "fill", None, edit.filling is not None)], 1)
-    buttons([("Undo", "undo", None, False), ("Redo", "redo", None, False)], 2)
-    buttons([("Clear", "clear", None, False), ("Cancel", "cancel", None, False)], 2)
-    buttons([("Done (Enter)", "done", None, False)], 1)
-    # whether a real game could get here, updated with every change
-    if any(claim is not None for claim in edit.claims):
-        unknown: str = "Not reachable as it is"
-    else:
-        unknown = "Couldn't tell if reachable"
-    if answer is None:
-        write("Loading when ready..." if edit.waiting else "Checking...", INK, 22, 22)
-    else:
-        write({True: "Reachable in a game", False: "Not reachable in a game", None: unknown}[found],
-              INK if found else WARN, 22, 22)
-    note: str = "Filling in..." if edit.filling else edit.note
-    if note:
-        write(note, INK, 20, 18)
-    words: list[str] = (edit.error[:1].upper() + edit.error[1:]).split()
-    line: str = ""
-    for word in words:
-        if line and get_font(px(20)).size(f"{line} {word}")[0] > px(214):
-            write(line, WARN, 20, 18)
-            line = word
-        else:
-            line = f"{line} {word}".strip()
-    if line:
-        write(line, WARN, 20, 18)
 
 
 BOTH: int = 2
@@ -2043,25 +1402,9 @@ def quick_result(game: Game, move: Move) -> tuple[bool, int | None]:
 progress: MutableSequence[float] = [0.0, 0.0]
 
 
-def lower_priority() -> None:
-    # Runs as each search process starts, so the searches never slow down the window.
-    if sys.platform == "win32":
-        import ctypes
-        from ctypes import wintypes
-        kernel = ctypes.WinDLL("kernel32")
-        kernel.GetCurrentProcess.restype = wintypes.HANDLE
-        kernel.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-        kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x4000)     # below normal
-    else:
-        # forked processes inherit pygame's handler, which would ignore terminate()
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        os.nice(5)
-
-
 def share_progress(array) -> None:
     global progress
     progress = array
-    lower_priority()
 
 
 def report(solving: bool, fraction: float) -> None:
@@ -2163,7 +1506,6 @@ SOLVER_CORES: int = DEFAULT_CORES
 def small_table(size: int) -> None:
     # Runs as each solver process starts: they share the memory limit between them.
     solver.MAX_TABLE = size
-    lower_priority()
 
 
 class Solver:
@@ -2268,12 +1610,6 @@ class Solver:
         self.close()
         self.pool, self.jobs = self.new_pool(), []
 
-    def pause(self) -> None:
-        # Stop working until the next update().
-        if self.jobs:
-            self.stop()
-        self.newest, self.todo = None, []
-
     def new_pool(self) -> Pool:
         return multiprocessing.Pool(SOLVER_CORES, small_table, (solver.MAX_TABLE // SOLVER_CORES,))
 
@@ -2376,7 +1712,7 @@ class Evaluator:
     # then for the earlier ones, shallow first. Deep searches can take a long time.
 
     def __init__(self) -> None:
-        self.pool: Pool = multiprocessing.Pool(EVALUATORS, lower_priority)
+        self.pool: Pool = multiprocessing.Pool(EVALUATORS)
         self.jobs: list[AsyncResult] = []   # one for each move of the position asked about
         self.asked: tuple[PositionKey, int]     # that position and the depth
         self.filed: Stored
@@ -2403,7 +1739,7 @@ class Evaluator:
         if self.stale and time.monotonic() - self.stale > GRACE:
             # restarting is slow and loses the tables, so only for a long search
             self.close()
-            self.pool, self.jobs, self.stale = multiprocessing.Pool(EVALUATORS, lower_priority), [], 0.0
+            self.pool, self.jobs, self.stale = multiprocessing.Pool(EVALUATORS), [], 0.0
         if not self.jobs and wanted:
             # Shallow first: 4, 6, 8... up to the depth setting, rounded up to even.
             top: int = ai_depth + ai_depth % 2
@@ -2424,13 +1760,6 @@ class Evaluator:
                     break
                 here.undo()
         return new
-
-    def pause(self) -> None:
-        # Stop working until the next update().
-        if self.jobs:
-            self.close()
-            self.pool, self.jobs = multiprocessing.Pool(EVALUATORS, lower_priority), []
-        self.board, self.stale = None, 0.0
 
     def close(self) -> None:
         self.pool.terminate()
@@ -2487,7 +1816,7 @@ def history_click(pos: tuple[int, int]) -> int | None:
 
 # Open the window and run the event loop until Quit or the window is closed.
 def main() -> None:
-    global top_left, ai_side, ai_depth, entry, history_back, cursor, settings_open, list_tab, editor
+    global top_left, ai_side, ai_depth, entry, history_back, cursor, settings_open, list_tab
     if sys.platform == "win32":  # stop Windows display scaling from blurring the window
         import ctypes
         try:    # handles screens with different scaling (Windows 8.1 and later)
@@ -2514,7 +1843,6 @@ def main() -> None:
     solver: Solver = Solver()
     changed: bool = True
     opponent: Opponent = Opponent()
-    checker: Checker = Checker()
     evaluator: Evaluator = Evaluator()
     position: tuple[int, int | None] = (0, None)    # moves played and target, last drawn
     bar_at: float = 0.0     # when the progress bar was last drawn
@@ -2534,7 +1862,7 @@ def main() -> None:
     def show_bar() -> None:
         # Only the bar changes while it waits, so the rest is not drawn again.
         nonlocal bar_at
-        if (opponent.job or held) and not settings_open and entry is None and editor is None:
+        if (opponent.job or held) and not settings_open and entry is None:
             bar_at = time.monotonic()
             seconds: float = bar_at - opponent.asked
             if seconds >= THINKING_DELAY:
@@ -2567,10 +1895,7 @@ def main() -> None:
         if changed:             # show the move before any solving starts
             carry(game)         # first, so the solver skips what is already known
             show()
-        # the searches rest while a position is being set up
-        new: bool = False
-        if editor is None:
-            new = solver.update(game)
+        new: bool = solver.update(game)
         if new or changed:
             remember(game)
         unsaved = unsaved or new
@@ -2581,18 +1906,7 @@ def main() -> None:
             if SAVE_EVALUATIONS:
                 save_estimates()
             unsaved, save_at = False, time.monotonic() + SAVE_SECONDS
-        evaluated: bool = False
-        if editor is None:
-            evaluated = evaluator.update(game, hints and not game.over)
-        if checker.update(editor) and editor is not None:
-            ready_game: Game | None = editor.press("done", None) if editor.waiting else None
-            if ready_game:
-                ready_game.auto_draw = game.auto_draw
-                game, editor = ready_game, None
-                record.clear()
-                changed = True
-                continue
-            show()
+        evaluated: bool = evaluator.update(game, hints and not game.over)
         if evaluated or new or changed:
             back_up(game)
         if evaluated:
@@ -2604,7 +1918,7 @@ def main() -> None:
         elif thinking and time.monotonic() - bar_at >= 0.1:
             show_bar()
         # sleep until something happens, but keep checking on a running search
-        busy: bool = bool(solver.jobs or opponent.job or held or evaluator.jobs or checker.job)
+        busy: bool = bool(solver.jobs or opponent.job or held or evaluator.jobs)
         if busy:
             event: pygame.event.Event = pygame.event.wait(50)
         elif saving and unsaved:        # wake up in time for the next save
@@ -2615,35 +1929,6 @@ def main() -> None:
         changed = event.type != pygame.NOEVENT
         loaded: Game | None = None
         # Input: left click plays a move, keys are listed in KEYS.
-        if editor is not None and event.type != pygame.QUIT:     # it takes all the input
-            done: Game | None = None
-            action: tuple[str, int | None] | None = None
-            if event.type == pygame.MOUSEBUTTONDOWN and event.button in (1, 3):
-                square: Move | None = square_at(event.pos)
-                if square:      # the right button always erases
-                    editor.place(square, editor.brush if event.button == 1 else None)
-                else:
-                    action = next(((name, value) for spot, name, value in editor_spots
-                                   if spot.collidepoint(event.pos)), None)
-            elif event.type == pygame.KEYDOWN:
-                keys: dict[int, tuple[str, int | None]] = {pygame.K_x: ("brush", 0), pygame.K_o: ("brush", 1),
-                          pygame.K_BACKSPACE: ("brush", None), pygame.K_ESCAPE: ("cancel", None),
-                          pygame.K_RETURN: ("done", None), pygame.K_KP_ENTER: ("done", None), pygame.K_f: ("fill", None)}
-                action = keys.get(event.key)
-                if event.mod & (pygame.KMOD_CTRL | pygame.KMOD_META):
-                    if event.key == pygame.K_z:
-                        action = ("redo" if event.mod & pygame.KMOD_SHIFT else "undo"), None
-                    elif event.key == pygame.K_y:
-                        action = "redo", None
-            if action and action[0] == "cancel":
-                editor = None
-            elif action:
-                done = editor.press(*action)
-            if done:
-                done.auto_draw = game.auto_draw
-                game, editor = done, None
-                record.clear()
-            continue
         if event.type == pygame.MOUSEWHEEL and entry is None and not settings_open:
             for name, area in list_areas.items():
                 if area.collidepoint(pygame.mouse.get_pos()):
@@ -2745,11 +2030,6 @@ def main() -> None:
                 hints = not hints
             elif event.key == pygame.K_l:
                 entry, settings_open = "", False
-            elif event.key == pygame.K_e:
-                editor, settings_open, cursor = Editor(game), False, None
-                ai_side = None      # so the computer does not move at once
-                solver.pause()
-                evaluator.pause()
             elif event.key == pygame.K_v and event.mod & (pygame.KMOD_CTRL | pygame.KMOD_META):
                 loaded = load_position(clipboard())
             elif event.key == pygame.K_w:      # switch between the two window sizes
@@ -2768,7 +2048,6 @@ def main() -> None:
     solver.close()
     opponent.close()
     evaluator.close()
-    checker.close()
     if SAVE_EVALUATIONS:
         save_estimates()
     if saving and save_evaluations() and REPOSITORY:

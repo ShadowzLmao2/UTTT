@@ -251,7 +251,7 @@ def search(game: Game, attacking: bool, leaf: int, proof_limit: int, disproof_li
 
 
 def run(game: Game, leaf: int) -> None:
-    import hardPos as hardest     # for its q key reader
+    import find_hard_positions as hardest     # for its q key reader
     key: int = canonical(game)[0] * 2 + 1
     plain = sg.check_in
     shown: float = 0.0

@@ -18,12 +18,12 @@ from collections.abc import Callable
 import solver as sg
 from solve_position import from_moves
 from game import FULL, LINES, Game, Move
-from hardPos import repeat_key      # the same for mirrored positions
+from find_hard_positions import repeat_key      # the same for mirrored positions
 import multiprocessing
 import os
 import signal
 from game import Game
-from hardPos import keyboard
+from find_hard_positions import keyboard
 from solver import DEFAULT_CORES
 from build_solver import TEXT
 

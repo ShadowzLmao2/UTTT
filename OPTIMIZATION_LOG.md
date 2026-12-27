@@ -275,7 +275,7 @@ None beat weights.bin, so the default range is unchanged.
 
 solve_game -> solver, fast_solve -> build_solver, analyze -> solve_position,
 main -> play_terminal, gui -> play_window, lookahead -> rate_moves,
-prove -> build_table, hardest_pos -> hardPos,
+prove -> build_table, hardest_pos -> find_hard_positions,
 retest -> retest_records, early_ai -> train_early_ai (all .py). Entries above
 use the old names. Data and text files keep their names.
 
@@ -283,7 +283,7 @@ use the old names. Data and text files keep their names.
 
 train_weights.py: status line redraws in place, one table row per round.
 train_early_ai.py: same live status line; header and start message say how it
-works and what it saves. Both use show() from hardPos.py.
+works and what it saves. Both use show() from find_hard_positions.py.
 
 ## 2026-12-26: play_window.py renamed back to gui.py
 
