@@ -1,5 +1,4 @@
-# Ultimate Tic-Tac-Toe rules. Boards and cells are numbered 0-8, row by row.
-# Each small board is stored as a 9-bit number per player, which is fast to check.
+# Game rules. Boards and cells are 0-8, row by row; each board is a 9-bit mask per player.
 
 Move = tuple[int, int]  # (board, cell)
 
@@ -8,8 +7,7 @@ WINS: tuple[bool, ...] = tuple(any(m & line == line for line in LINES) for m in 
 FULL: int = 0o777
 
 
-# One game. Bit n of a 9-bit number stands for cell n (or board n).
-# `x >> n & 1` reads a bit, `x |= 1 << n` sets it.
+# `x >> n & 1` reads bit (cell) n, `x |= 1 << n` sets it.
 class Game:
     def __init__(self) -> None:
         self.marks: list[list[int]] = [[0] * 9, [0] * 9]  # marks[player][board]
@@ -28,15 +26,15 @@ class Game:
         return self.auto_draw and not (self.can_win(0) or self.can_win(1))
 
     def can_win(self, player: int) -> bool:
-        # True if this player could still get three boards in a row.
+        # Can this player still get three boards in a row?
         possible: int = self.won[player]
         for board in range(9):
-            # an open board is possible if some line on it has no opposing mark
+            # open boards count if a line is unblocked
             if not self.closed >> board & 1 and WINS[FULL & ~self.marks[1 - player][board]]:
                 possible |= 1 << board
         return WINS[possible]
 
-    # True if the player to move may play this square.
+    # May the player to move play here?
     def is_legal(self, board: int, cell: int) -> bool:
         if self.over or self.closed >> board & 1:
             return False
@@ -44,12 +42,12 @@ class Game:
             return False
         return not (self.marks[0][board] | self.marks[1][board]) >> cell & 1
 
-    # Make a move. Returns False, changing nothing, if it is illegal.
+    # False, changing nothing, if illegal.
     def play(self, board: int, cell: int) -> bool:
         if not self.is_legal(board, cell):
             return False
         p: int = self.player
-        # Save only what this move can change, so undo() can restore it.
+        # save what undo() needs
         self.history.append((board, self.marks[p][board], self.won[p], self.closed, self.target))
         self.marks[p][board] |= 1 << cell
         if WINS[self.marks[p][board]]:
@@ -59,12 +57,12 @@ class Game:
                 self.winner = p
         elif self.marks[0][board] | self.marks[1][board] == FULL:
             self.closed |= 1 << board
-        # The cell just played picks the next board, unless that board is closed.
+        # cell picks the next board, unless closed
         self.target = None if self.closed >> cell & 1 else cell
         self.player = 1 - p
         return True
 
-    # Take back the last move. Does nothing at the start of a game.
+    # No-op at the start.
     def undo(self) -> None:
         if not self.history:
             return

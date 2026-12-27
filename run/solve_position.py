@@ -1,4 +1,4 @@
-# Solve-only mode: enter a position and get the result with perfect play. No playing.
+# Solve mode: enter a position, get the perfect-play result.
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
@@ -6,7 +6,7 @@ import copy
 import os
 import re
 import time
-import play_terminal as text_game     # the typed-in board is read with its rules
+import play_terminal as text_game     # rules for typed boards
 import solver as sg
 from game import Game, WINS, FULL
 from collections.abc import Iterator
@@ -14,11 +14,10 @@ from game import Move
 from build_solver import TEXT
 
 
-# The positions that took longest to solve, kept for benchmark.py.
-# slow_pos.txt has the slowest few for each number of open squares:
-# open squares, seconds, CPU cores used, game code.
+# Slowest solved positions, for benchmark.py.
+# slow_pos.txt: open squares, seconds, cores, code.
 SLOW_FILE: str = os.path.join(TEXT, "slow_pos.txt")
-KEEP: int = 3               # positions kept for each number of open squares
+KEEP: int = 3               # kept per open count
 MIN_SECONDS: float = 1.0    # quicker ones aren't worth keeping
 Row = tuple[float, int, str]        # seconds, cores, code
 
@@ -35,7 +34,7 @@ def load_slow() -> dict[int, list[Row]]:
 
 
 def add_slow(empties: int, seconds: float, code: str, cores: int = 1) -> bool:
-    # Save a position, or give a saved one its new time. True if it is in the file now.
+    # Save or update; True if kept.
     records = load_slow()
     rows = records.get(empties, [])
     known = any(row[2] == code for row in rows)
@@ -54,9 +53,9 @@ def add_slow(empties: int, seconds: float, code: str, cores: int = 1) -> bool:
 
 
 def code_of(game: Game) -> str:
-    # The game code of a position, or "" if none can be found.
+    # Code of a position, or "".
     if sum(bin(m).count("1") for marks in game.marks for m in marks) != len(game.history):
-        from retest_records import shorten     # typed in as a board, so find moves that reach it
+        from retest_records import shorten     # typed board: find moves
         return shorten("", 10, game)[0]
     copied: Game = copy.deepcopy(game)
     moves: list[Move] = []
@@ -68,7 +67,7 @@ def code_of(game: Game) -> str:
     return sg.encode(Game(), moves[::-1])
 
 
-# Print a Game as a 9x9 text grid. Won boards are filled with the winner's mark.
+# Print as 9x9 text.
 def show(game: Game) -> None:
     for y in range(9):
         row: str = ""
@@ -87,7 +86,7 @@ def show(game: Game) -> None:
 
 
 def from_moves(text: str) -> Game:
-    # Build a game from its digits, e.g. '554'. Spaces are ignored.
+    # Game from digits, e.g. '554'.
     digits: str = "".join(text.split())
     if not re.fullmatch(r"[1-9]*", digits):
         raise ValueError("moves are written with the digits 1-9 only")
@@ -97,7 +96,7 @@ def from_moves(text: str) -> Game:
     for digit in rest:
         if game.over:
             raise ValueError("there are moves after the end of the game")
-        if game.target is None:     # this digit is the board, the next is the square
+        if game.target is None:     # board digit, then square
             board: int
             digit: str | None
             board, digit = int(digit) - 1, next(rest, None)
@@ -110,9 +109,9 @@ def from_moves(text: str) -> Game:
     return game
 
 
-# Read a position into play_terminal.py's state, then convert it to a Game.
+# Typed-in board as a Game.
 def from_board() -> Game:
-    # Ask for every square, using the existing import questions.
+    # Ask for every square.
     for column in text_game.grid:
         column[:] = [0] * 9
     text_game.largeGrid[:] = [0] * 9
@@ -144,7 +143,7 @@ def from_board() -> Game:
     return game
 
 
-# Run report(), stopping it if q is pressed.
+# Run report(); q stops.
 def report_until_q(game: Game, cores: int) -> None:
     import hardPos as hardest     # it imports this file
     plain = sg.check_in
@@ -160,7 +159,7 @@ def report_until_q(game: Game, cores: int) -> None:
             sg.check_in = plain
 
 
-# Solve a position and print the result, best move and one line of perfect play.
+# Print result, best move and a line.
 def report(game: Game, cores: int = 1) -> None:
     show(game)
     if game.over:
@@ -196,7 +195,7 @@ def report(game: Game, cores: int = 1) -> None:
 
 
 def chosen_cores() -> int:
-    # Read '--cores N' from the command line.
+    # '--cores N'
     if "--cores" in sys.argv:
         try:
             return max(1, int(sys.argv[sys.argv.index("--cores") + 1]))

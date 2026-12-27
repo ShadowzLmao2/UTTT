@@ -1,9 +1,6 @@
-# Swaps solver.search() for the C version in uttt.c, if it has been built.
-# Without the library nothing changes and the Python search is used.
+# Replaces solver.search() with uttt.c's, if built.
 #
-#     python build_solver.py     build the library (needs gcc)
-#
-# Run it again after changing uttt.c.
+#     python build_solver.py     build (needs gcc; rerun after editing uttt.c)
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import array
@@ -26,20 +23,20 @@ LIBRARY = os.path.join(CORE, "uttt.dll" if os.name == "nt" else "uttt.so")
 LOW = (1 << 63) - 1
 CHECK = ctypes.CFUNCTYPE(ctypes.c_int)
 
-# learned move-ordering weights, made by train_weights.py
+# weights from train_weights.py
 WEIGHTS_FILE = os.path.join(DATA, "weights.bin")
 WEIGHT_COUNT = 19683 * 10 + 3
 
 
 def save_weights(values) -> None:
-    # Written to a new file first, so a crash can't leave half a file.
+    # Temp file first, so crashes are safe.
     with open(WEIGHTS_FILE + ".tmp", "wb") as file:
         file.write(zlib.compress(array.array("h", values).tobytes(), 9))
     os.replace(WEIGHTS_FILE + ".tmp", WEIGHTS_FILE)
 
 
 def load_weights() -> "array.array | None":
-    # None if there is no weights file or it can't be used.
+    # None if missing or unusable.
     if not os.path.exists(WEIGHTS_FILE):
         return None
     try:
@@ -54,7 +51,7 @@ def load_weights() -> "array.array | None":
 
 
 def find_gcc() -> bool:
-    # True if gcc can be run, adding its folder to PATH if that is what it takes.
+    # True if gcc runs, adding it to PATH if needed.
     if shutil.which("gcc"):
         return True
     if os.name != "nt":
@@ -71,14 +68,12 @@ def find_gcc() -> bool:
 
 
 def build() -> None:
-    # Builds twice: the first library records what the solver does while it solves
-    # some positions, and gcc uses that to optimize the second one.
+    # Profile-guided: build, solve some positions, rebuild.
     extra = ["-static"] if os.name == "nt" else ["-fPIC"]
     command = ["gcc", "-O3", "-march=native", "-s", "-shared", "-pthread", "-DUTTT_LIB", *extra,
                os.path.join(CORE, "uttt.c")]
     with tempfile.TemporaryDirectory() as folder:
-        # Build inside the temporary folder, so gcc puts its recording right there.
-        # Given a folder to use instead, it fails on Windows paths such as c:\...
+        # Build in the temp folder; passing a Windows path to gcc fails.
         name: str = os.path.basename(LIBRARY)
 
         def compile_with(option: str) -> None:
@@ -91,7 +86,7 @@ def build() -> None:
             subprocess.run([sys.executable, os.path.abspath(__file__), "--train"], check=True, timeout=300)
             if not any(file.endswith(".gcda") for file in os.listdir(folder)):
                 raise OSError("the training run recorded nothing")
-            # partial training: code the run never reached (shorten) is still optimized
+            # also optimizes unprofiled code
             subprocess.run([*command, "-o", name, "-fprofile-use", "-fprofile-partial-training"],
                            check=True, cwd=folder)
             shutil.copy(os.path.join(folder, name), LIBRARY)
@@ -118,7 +113,7 @@ def train() -> None:
 
 
 class Packed:
-    # One candidate's moves, only turned into (board, cell) pairs if it gets picked.
+    # Moves, converted only if picked.
     def __init__(self, moves, start: int, length: int) -> None:
         self.moves, self.start, self.length = moves, start, length
 
@@ -146,19 +141,19 @@ def install(sg) -> None:
     size = 0
 
     def ready() -> None:
-        # Make the table, or empty it. Only the main thread calls this.
+        # Create or clear table (main thread).
         nonlocal size
-        if size != sg.MAX_TABLE:        # made on first use; workers get a smaller one
+        if size != sg.MAX_TABLE:        # made on first use
             if not lib.uttt_init(sg.MAX_TABLE):
                 raise MemoryError("no room for the table")
             size = sg.MAX_TABLE
-        if not sg.table:                # sg.table.clear() also clears the C table
+        if not sg.table:                # clear() clears C's too
             lib.uttt_clear()
             lib.uttt_new_solve()
-            sg.table[-1] = (0, 0, -1)   # no position has this key: marks the C table as in use
+            sg.table[-1] = (0, 0, -1)   # marks C table as in use
 
     def run(state, alpha, beta, check) -> tuple[int, int, int]:
-        # (result, best move, positions searched). Safe to call from several threads.
+        # (result, move, positions). Thread safe.
         mine, theirs, *rest = state
         move, searched = i(), u64()
         value = lib.uttt_search(mine & LOW, mine >> 63, theirs & LOW, theirs >> 63,
@@ -170,7 +165,7 @@ def install(sg) -> None:
         error = []
 
         @CHECK
-        def check() -> int:             # deadline, throttling, Q and Ctrl+C
+        def check() -> int:             # deadline, throttle, Q, Ctrl+C
             if error:
                 return 1
             try:
@@ -180,7 +175,7 @@ def install(sg) -> None:
                 error.append(caught)
                 return 1
 
-        # Ctrl+C would be lost if it raised inside check(), so only note it there
+        # Ctrl+C is lost if raised here
         plain = signal.getsignal(signal.SIGINT)
         catch = plain is signal.default_int_handler and threading.current_thread() is threading.main_thread()
         if catch:
@@ -190,27 +185,27 @@ def install(sg) -> None:
         if catch:
             signal.signal(signal.SIGINT, plain)
         sg.nodes += searched
-        if hasattr(lib, "uttt_work"):      # for the score; an old build lacks it
+        if hasattr(lib, "uttt_work"):      # old builds lack it
             done = (u64 * 2)()
             lib.uttt_work(done)
             sg.expanded += done[0]
             sg.probes += done[1]
         if error:
             raise error[0]
-        # solver reads the best move at the root from its own table
+        # solver reads the root move from its table
         key = sg.make_key(*state)
         sg.table[key] = (-1, 1, move)
         return value
 
     def work(position, goal: int) -> tuple[int, int]:
-        # For solver.py's threads: (result, positions searched).
+        # For threads: (result, positions).
         value, _, searched = run(sg.pack(position), goal - 1, goal, CHECK())    # no callback
         return value, searched
 
     lib.uttt_shorten.argtypes = [ctypes.POINTER(i), i, i, ctypes.c_double, ctypes.POINTER(i)]
 
     def shorten(marks, target: int, limit: int, seconds: float, stop=None):
-        # Runs on a side thread so that Ctrl+C still works.
+        # Side thread keeps Ctrl+C working.
         moves, answer = (i * 81)(), []
         flat = (i * 18)(*marks[0], *marks[1])
         thread = threading.Thread(daemon=True, target=lambda: answer.append(
@@ -218,7 +213,7 @@ def install(sg) -> None:
         thread.start()
         while thread.is_alive():
             thread.join(0.1)
-            if stop and stop():     # Q: end the search and keep the best so far
+            if stop and stop():     # Q: stop, keep best
                 lib.uttt_abort(1)
                 thread.join()
                 lib.uttt_abort(0)
@@ -226,7 +221,7 @@ def install(sg) -> None:
             raise MemoryError("no room for the table")
         total = sum(bin(m).count("1") for player in marks for m in player)
         found = [divmod(move, 9) for move in moves[:total]] if answer[0] in (1, 2) else None
-        return found, answer[0] in (0, 1)     # 2: shorter, maybe not the shortest
+        return found, answer[0] in (0, 1)     # 2: may not be shortest
 
     if hasattr(lib, "uttt_candidates"):
         ints = ctypes.POINTER(i)
@@ -235,7 +230,7 @@ def install(sg) -> None:
         perms = (i * 72)(*(cell for perm in sg.SYMMETRIES for cell in perm))
 
         def candidates(rng, empties: int, parents, fresh: float, tries: int):
-            # [(moves, repeat key, features)] for the tries that had `empties` open.
+            # [(moves, key, features)] for hits.
             flat = (i * (81 * len(parents)))()
             for k, game in enumerate(parents):
                 flat[k * 81:k * 81 + len(game)] = [b * 9 + c for b, c in game]
@@ -261,7 +256,7 @@ def install(sg) -> None:
                              -1 if game.target is None else game.target,
                              -1 if game.winner is None else game.winner)
             value, answer = i(), []
-            # on a side thread so that Ctrl+C still works
+            # side thread, for Ctrl+C
             thread = threading.Thread(daemon=True, target=lambda: answer.append(
                 lib.uttt_lookahead(state, depth, mover, unknown, ctypes.byref(value))))
             thread.start()
@@ -312,7 +307,7 @@ def install(sg) -> None:
                     report(done.value)
             if not answer or answer[0] < 0:
                 raise MemoryError("no room for the table")
-            sg.think_value = value.value    # how good it is for the player to move
+            sg.think_value = value.value    # for the mover
             return divmod(answer[0], 9)
 
         sg.fast_think = think

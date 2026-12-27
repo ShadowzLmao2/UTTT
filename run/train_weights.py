@@ -1,39 +1,17 @@
-# Learns which moves the C solver should try first, and saves it to weights.bin.
+# Trains the C solver's move ordering into weights.bin. Needs gcc.
 #
-#     python train_weights.py                          train until you stop it
-#     python train_weights.py --hours 2                stop after 2 hours
-#     python train_weights.py --hours 1 --seconds 90   the times are added up
-#     python train_weights.py --restart                forget what made it worse before
+#     python train_weights.py
+#     python train_weights.py --hours 2
+#     python train_weights.py --hours 1 --seconds 90   times add up
+#     python train_weights.py --restart                forget bad changes
 #
-# How it learns: when a move works (wins, or draws when winning is impossible)
-# after other moves were tried and failed, the working move's weights go up and the
-# failed moves' weights go down. If the first move works, or every move fails,
-# nothing changes. (A position where every move draws stops at the first one.)
-#
-# It always starts from weights.bin, and trains in rounds of 5000 positions. After
-# each round the whole change, half of it and a quarter of it are tried on a third of
-# the test positions (a smaller step is often better than a big one). The best of
-# the three is tested on the rest, and if it it searches fewer positions than weights.bin on both the
-# test positions and on new ones, it is saved at once. If it is worse overall, it
-# is thrown away, and the changes it made are remembered in train_history.xz: from
-# then on, weights move less in those directions. The memory fades with each
-# rejected round, so nothing is ruled out for good.
-# After two rounds without a save, training goes back to weights.bin.
-# Delete weights.bin to go back to the hand-made ordering. Needs gcc.
-#
-# Training and testing run on all your cores (--cores sets how many). Each core
-# learns from its own positions, and what they learned is averaged after every
-# 100 positions a core. Cores take those positions one at a time from a shared
-# count, so one that gets easy positions does more instead of waiting.
-#
-# Q (or Ctrl+C) stops training, after testing what the last round learned. Press it
-# again to quit straight away.
-#
-# Improvement is shown for this session and in total (against the hand-made
-# ordering) at the start, after each save and at the end. It is measured on
-# positions that are never used to decide what gets saved, so it isn't flattering.
-#
-# "work" is the same score hardPos.py gives: lower is better.
+# A move that works after others fail gains weight; the failed ones lose it.
+# Each round (5000 positions) tries all, half and a quarter of the change on test positions.
+# The best is saved if it wins on those and new ones. Worse changes are remembered in
+# train_history.xz and damped; the memory fades. Two rounds without a save restarts from
+# weights.bin (delete it to reset).
+# All cores train (--cores), averaging every 100 positions each. Q: finish; twice: quit.
+# Improvement is measured on positions never used for saving. "work" as in hardPos: lower is better.
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
@@ -60,17 +38,17 @@ from game import Game
 
 LOW = (1 << 63) - 1
 COUNT = build_solver.WEIGHT_COUNT
-TABLE = 1 << 22                     # solver table entries for each core
+TABLE = 1 << 22                     # table entries per core
 Weights = ctypes.c_int16 * COUNT
 HISTORY = os.path.join(build_solver.DATA, "train_history.xz")
-FADE = 0.8          # how much of the memory of a bad change is left after the next one
-HOLD = 32           # a remembered change of this size halves the movement that way
-STEPS = (1.0, 0.5, 0.25)    # shares of a round's change that are tested
-PATIENCE = 2        # rounds without a save before going back to weights.bin
+FADE = 0.8          # bad-change memory decay
+HOLD = 32           # memory that halves movement
+STEPS = (1.0, 0.5, 0.25)    # shares tried
+PATIENCE = 2        # rounds before reverting
 
 
 def positions(seed: int, count: int, low: int, high: int) -> list:
-    # Random positions with low to high open squares, as the arguments of search().
+    # Random search() arguments.
     rng = random.Random(seed)
     found: list = []
     while len(found) < count:
@@ -84,7 +62,7 @@ def positions(seed: int, count: int, low: int, high: int) -> list:
 
 
 def build_trainer() -> str:
-    # Build the C solver with the learning code turned on. Returns the library's path.
+    # Build the learning library.
     if not build_solver.find_gcc():
         sys.exit("gcc was not found. On Windows: winget install BrechtSanders.WinLibs.POSIX.UCRT")
     path = os.path.join(build_solver.CORE, "uttt_train.dll" if os.name == "nt" else "uttt_train.so")
@@ -109,11 +87,10 @@ class Stopped(Exception):
 
 
 class Watch:
-    # Counts presses of Q and Ctrl+C. The C search asks it every few milliseconds
-    # whether to give up.
+    # Counts Q/Ctrl+C; polled by C.
     def __init__(self) -> None:
         self.presses = 0
-        self.limit = 1              # presses that stop the search running now
+        self.limit = 1              # presses that stop now
         self.note = "Quitting."     # what to say at the first press
         self.pressed: Callable[[], bool] = lambda: False
         self.looked = 0.0
@@ -132,7 +109,7 @@ class Watch:
 
 
 def show(text: str) -> None:
-    # Redraw the progress line. Skipped if the output is going to a file.
+    # Progress line, not when piped.
     if sys.stdout.isatty():
         width = shutil.get_terminal_size().columns - 1
         print(f"\r{text[:width]:<{width}}", end="\r" if not text else "", flush=True)
@@ -149,7 +126,7 @@ def bar(share: float) -> str:
 
 
 def solve(lib, state, watch: Watch, rate: float) -> tuple[int, int, int]:
-    # (result, positions searched, work score), from an empty table.
+    # (result, positions, work), fresh table.
     lib.uttt_clear()
     lib.uttt_new_solve()
     counts = (ctypes.c_uint64 * 2)()
@@ -173,10 +150,10 @@ def solve(lib, state, watch: Watch, rate: float) -> tuple[int, int, int]:
     return result, total, max(1, round(nanoseconds * rate / 1000))
 
 
-# ---- what runs on the other cores ----
+# ---- other cores ----
 
 class Worker(Watch):
-    # A Watch that reads the presses counted by the main process.
+    # Watch using the main count.
     def __init__(self, flag) -> None:
         super().__init__()
         self.flag = flag
@@ -185,8 +162,8 @@ class Worker(Watch):
         return self.flag.value >= self.limit
 
 
-worker: tuple       # (library, Worker, work rate), set in each worker process
-taken: Any              # positions of this batch the cores have started on, shared by all
+worker: tuple       # (library, Worker, rate) per worker
+taken: Any              # shared position counter
 
 
 def start_worker(path: str, flag, rate: float, count) -> None:
@@ -196,7 +173,7 @@ def start_worker(path: str, flag, rate: float, count) -> None:
 
 
 def next_position(batch: int) -> int | None:
-    # The number of the next position nobody has started, or None if there is none.
+    # Next position, or None.
     with taken.get_lock():
         if taken.value >= batch:
             return None
@@ -205,9 +182,7 @@ def next_position(batch: int) -> int | None:
 
 
 def learn_task(weights: bytes, seed: int, batch: int, open_range, learn_filled: int, end: float):
-    # Learn from positions of the batch until the cores have started them all,
-    # starting from these weights. Gives the new weights, the positions done and
-    # their work.
+    # Learn until the batch runs out: (weights, done, work).
     lib, watch, rate = worker
     watch.limit = 1
     buffer = Weights.from_buffer_copy(weights)
@@ -226,7 +201,7 @@ def learn_task(weights: bytes, seed: int, batch: int, open_range, learn_filled: 
 
 
 def test_task(weights: bytes, state):
-    # Solve one test position with learning off. None if told to stop.
+    # Test one, no learning; None if stopped.
     lib, watch, rate = worker
     watch.limit = 2
     lib.uttt_set_weights(Weights.from_buffer_copy(weights), COUNT)
@@ -244,7 +219,7 @@ class Team:
         self.pool, self.cores, self.flag, self.taken = pool, cores, flag, taken
 
     def wait(self, jobs: list, watch: Watch, progress: Callable[[int], str]) -> list:
-        # The results of all the jobs. Passes key presses on to the workers.
+        # Run jobs, forwarding key presses.
         while True:
             stop = watch.stopped()
             self.flag.value = watch.presses
@@ -259,9 +234,7 @@ class Team:
 
 def measure(team: Team, weights: list, tests: list, watch: Watch, label: str,
             likely: list | None = None) -> list[list[tuple[int, int, int]]]:
-    # Solve the test positions with each of these weights, all spread over the
-    # cores together. `likely` holds earlier results for the same positions: the
-    # biggest go first, so that one isn't left running alone at the end.
+    # Test each weight set on all cores; biggest first (from `likely`).
     order = list(range(len(tests)))
     if likely:
         order.sort(key=lambda i: likely[i][1], reverse=True)
@@ -279,7 +252,7 @@ def measure(team: Team, weights: list, tests: list, watch: Watch, label: str,
 
 
 def combine(start, results: list[bytes]):
-    # Each weight moves by the average change of the cores that changed it.
+    # Average change over cores that changed it.
     total: dict[int, list[int]] = {}
     old = start[:]
     for packed in results:
@@ -299,7 +272,7 @@ def work_of(results: list) -> int:
 
 
 def compare(before: list, after: list) -> tuple[float, float]:
-    # (all positions searched, typical position), after divided by before.
+    # (total, typical) after / before.
     if [r for r, _, _ in before] != [r for r, _, _ in after]:
         sys.exit("The answers changed, which should be impossible. Nothing was saved.")
     total = sum(n for _, n, _ in after) / sum(n for _, n, _ in before)
@@ -312,8 +285,7 @@ def percent(ratio: float) -> str:
 
 
 def verdict(whole: float, typical: float) -> str:
-    # What a result means. Searching fewer positions is better, and weights are
-    # only kept if they do on both measures.
+    # Fewer is better; keep only if both are.
     if whole < 1 and typical < 1:
         return "GOOD: fewer positions searched on both"
     if whole > 1 and typical > 1:
@@ -326,7 +298,7 @@ def verdict(whole: float, typical: float) -> str:
 
 
 def improvement(before: list, now: list) -> str:
-    # How many fewer (or more) positions are searched now than before.
+    # Change in positions searched.
     if before == now:
         return "no change"
     whole, typical = compare(before, now)
@@ -339,7 +311,7 @@ def show_progress(hand_made: list, start: list, now: list) -> None:
 
 
 def load_history() -> tuple[dict, "array.array"]:
-    # (counts of rounds, for each weight the changes that made things worse).
+    # (round counts, bad changes).
     counts = {"rounds": 0, "kept": 0, "rejected": 0, "positions": 0}
     bad = array.array("f", bytes(4 * COUNT))
     if os.path.exists(HISTORY):
@@ -356,14 +328,14 @@ def load_history() -> tuple[dict, "array.array"]:
 
 
 def save_history(counts: dict, bad: "array.array") -> None:
-    # A new file is swapped in, so closing the window can't leave half a file.
+    # atomic swap
     with lzma.open(HISTORY + ".tmp", "wb", preset=1) as file:
         file.write(json.dumps(counts).encode() + b"\n" + bad.tobytes())
     os.replace(HISTORY + ".tmp", HISTORY)
 
 
 def hold_back(before, after, bad) -> None:
-    # Shrink the parts of a change that go the same way as ones that made it worse.
+    # Damp changes that resemble bad ones.
     for i, (old, new, was) in enumerate(zip(before[:], after[:], bad)):
         if old != new and (new - old) * was > 0:
             after[i] = old + int((new - old) / (1 + abs(was) / HOLD))
@@ -386,7 +358,7 @@ def main() -> None:
     args = parser.parse_args()
     if min(args.hours, args.minutes, args.seconds) < 0:
         parser.error("times can't be negative")
-    args.cores = min(args.cores, 60)        # Windows can't wait on more processes
+    args.cores = min(args.cores, 60)        # Windows process limit
     if args.cores < 1:
         parser.error("--cores must be above 0")
     if args.check_every < 1 or args.tests < 1:
@@ -396,7 +368,7 @@ def main() -> None:
         os.remove(HISTORY)
 
     path = build_trainer()
-    rate = hardPos.factor()     # turns counts into the records' work score
+    rate = hardPos.factor()     # to work score
     watch = Watch()
     flag = multiprocessing.RawValue(ctypes.c_int, 0)
     taken = multiprocessing.Value(ctypes.c_int, 0)
@@ -418,7 +390,7 @@ def train(args, team: Team, watch: Watch) -> None:
     say("Preparing test positions... (Q quits)")
     picking = positions(2, args.tests, 34, 40)
     best_results = measure(team, [best], picking, watch, "preparing")[0]
-    # The same positions every run, and never used to choose what is saved.
+    # fixed set, never used to choose
     report = positions(3, args.tests * 2, 34, 40)
     hand_made, start = measure(team, [array.array("h", bytes(2 * COUNT)), best], report, watch, "preparing")
     now = start
@@ -427,7 +399,7 @@ def train(args, team: Team, watch: Watch) -> None:
 
     rng = random.Random()
     previous = Weights(*best)
-    unsaved = 0             # rounds since the last save or reset
+    unsaved = 0             # since last save/reset
     end = time.time() + args.limit if args.limit else math.inf
     length = f"for {args.limit:,.0f} seconds" if args.limit else "until you stop it"
     say(f"Training {length} on {team.cores} cores. Q stops.")
@@ -468,12 +440,12 @@ def train(args, team: Team, watch: Watch) -> None:
 
         watch.limit = 2     # one press lets the test finish
         watch.note = "Stopping after this test. Press Q again to quit."
-        # the average of the later half is steadier than the latest weights
+        # late average beats latest
         later = snapshots[len(snapshots) // 2:]
         average = [sum(values) / len(later) for values in zip(*later)]
         candidates = [array.array("h", (round(b + (a - b) * step) for b, a in zip(best, average)))
                       for step in STEPS]
-        # try every step on a third of the test positions, then only the best on the rest
+        # screen all steps, test the best
         cut = max(1, len(picking) // 3)
         tested = measure(team, candidates, picking[:cut], watch, "screening", best_results[:cut])
         ratios = [compare(best_results[:cut], results) for results in tested]
@@ -484,7 +456,7 @@ def train(args, team: Team, watch: Watch) -> None:
         whole, typical = compare(best_results, after)
         say(f"Round {number_of_round} ({done:,} positions, {STEPS[pick]:.0%} of the change): {percent(whole)} searched in total, "
             f"{percent(typical)} on typical positions")
-        if whole < 1 and typical < 1:       # check it on positions it wasn't picked on
+        if whole < 1 and typical < 1:       # unseen positions
             final = positions(random.SystemRandom().randrange(1 << 62), args.tests * 2, 34, 40)
             old, new = measure(team, [best, candidate], final, watch, "new positions")
             whole, typical = compare(old, new)
@@ -499,13 +471,13 @@ def train(args, team: Team, watch: Watch) -> None:
             try:
                 now = measure(team, [best], report, watch, "measuring improvement", start)[0]
                 show_progress(hand_made, start, now)
-            except Stopped:     # stopped twice: the weights are saved all the same
+            except Stopped:     # stop pressed twice: still saved
                 now = None
         saved = whole < 1 and typical < 1
         unsaved = 0 if saved else unsaved + 1
         if saved:       # carry on from what was saved
             ctypes.memmove(previous, Weights(*best), ctypes.sizeof(previous))
-        if whole * typical > 1:     # worse overall: remember it and go back
+        if whole * typical > 1:     # worse: remember, revert
             counts["rejected"] += 1
             for i, (new_value, old_value) in enumerate(zip(candidate, best)):
                 bad[i] = bad[i] * FADE + (new_value - old_value)
@@ -513,7 +485,7 @@ def train(args, team: Team, watch: Watch) -> None:
             ctypes.memmove(previous, Weights(*best), ctypes.sizeof(previous))
             unsaved = 0
         elif not saved:
-            if unsaved >= PATIENCE:     # don't let unproven changes pile up
+            if unsaved >= PATIENCE:     # don't stack unproven changes
                 ctypes.memmove(previous, Weights(*best), ctypes.sizeof(previous))
                 unsaved = 0
                 say("    Still not better, so training goes back to weights.bin.")

@@ -1,17 +1,13 @@
-# Works on solving the game and builds a lookup table: position -> best move.
+# Builds a lookup table: position -> best move, toward solving the game.
 #
-#     python build_table.py                  start (or carry on) from the empty board, q stops
-#     python build_table.py --from CODE      work on one position instead
-#     python build_table.py --lookup CODE    print the stored move for a position
-#     python build_table.py --leaf 36        open squares at which the exact solver takes over
+#     python build_table.py                  start or resume, q stops
+#     python build_table.py --from CODE      one position
+#     python build_table.py --lookup CODE    stored move
+#     python build_table.py --leaf 36        open squares where the exact solver takes over
 #
-# It uses proof-number search (df-pn) to answer "can the player to move at the
-# start force a win?", and the exact solver for late positions.
-# book.xz has one entry per position: the position and the move, nothing else.
-#   - exactly solved positions: the best move (lost positions are left out)
-#   - above that: a move that forces a win, or for the defender one that stops
-#     the opponent from winning
-# progress.xz holds the unfinished search, so it carries on where it stopped.
+# Proof-number search (df-pn) asks "can the starter force a win?"; late positions are solved.
+# book.xz: the best move for solved positions (not lost ones), else one forcing a win,
+# or preventing one. progress.xz: the unfinished search.
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
@@ -27,11 +23,11 @@ from solve_position import from_moves
 from game import Game, Move
 from build_solver import DATA
 
-# ---- position storage: packs a position, its result and best move into 18 bytes ----
-# The player to move is stored as X, so loaded positions always have X to move.
+# ---- position, result, move in 18 bytes ----
+# Mover is stored as X.
 
 SIZE: int = 18
-CLOSED: int = 3 ** 9      # codes after the open boards: mine, theirs, drawn
+CLOSED: int = 3 ** 9      # after open: mine, theirs, drawn
 
 
 def pack(game: Game, result: int, move: Move) -> bytes:
@@ -71,16 +67,16 @@ def unpack(data: bytes) -> tuple[Game, int, Move]:
     return game, result - 1, divmod(move, 9)
 
 
-# ---- smallest files: sort, keep only the differences, then compress ----
+# ---- sort, delta, compress ----
 
 def write_positions(path: str, records: list[bytes]) -> None:
-    # Replaces the file with these pack() records. Their order is not kept.
+    # Writes the records (order is lost).
     out: bytearray = bytearray()
     last: int = 0
     for n in sorted({int.from_bytes(r, "little") for r in records}):
         gap: int = n - last
         last = n
-        while gap >= 128:       # 7 bits per byte, high bit = more to come
+        while gap >= 128:       # 7 bits per byte, high = more
             out.append(gap & 127 | 128)
             gap >>= 7
         out.append(gap)
@@ -108,9 +104,9 @@ def read_positions(path: str) -> list[bytes]:
 
 BOOK: str = os.path.join(DATA, "book.xz")
 PROGRESS: str = os.path.join(DATA, "progress.xz")
-INF: int = 10 ** 15         # proof number of something that can't be done
+INF: int = 10 ** 15         # impossible
 SAVE_EVERY: float = 300     # seconds
-MAX_ENTRIES: int = 3_000_000    # unfinished positions kept before half are dropped
+MAX_ENTRIES: int = 3_000_000    # then half are dropped
 
 TERNARY: tuple[int, ...] = tuple(sum(3 ** c for c in sg.BITS[m]) for m in range(512))
 INVERSE: tuple[tuple[int, ...], ...] = tuple(
@@ -118,7 +114,7 @@ INVERSE: tuple[tuple[int, ...], ...] = tuple(
 
 
 def canonical(game: Game) -> tuple[int, int]:
-    # (code, symmetry): rotated and mirrored copies of a position share a code.
+    # (code, symmetry); mirrors share codes.
     me: int = game.player
     mine, theirs = game.marks[me], game.marks[1 - me]
     codes: list[int] = []
@@ -144,14 +140,14 @@ def canonical(game: Game) -> tuple[int, int]:
 
 
 book: dict[int, int] = {}                   # code -> move (board * 9 + cell)
-table: dict[int, tuple[int, int]] = {}      # code * 2 + attacking -> (proof, disproof)
+table: dict[int, tuple[int, int]] = {}      # code * 2 + attacking -> (pn, dn)
 solved_leaves: int = 0
 saved_at: float = time.monotonic()
 started: float = time.monotonic()
 
 
 def remember(game: Game, move: Move, strong: bool) -> None:
-    # strong: the move is known to be at least as good as any stored one
+    # strong: at least as good as stored
     code, s = canonical(game)
     if strong or code not in book:
         book[code] = sg.SYMMETRIES[s][move[0]] * 9 + sg.SYMMETRIES[s][move[1]]
@@ -180,7 +176,7 @@ def load() -> None:
             code, move = divmod(int.from_bytes(record, "little"), 81)
             book[code] = move
     if os.path.exists(PROGRESS):
-        with lzma.open(PROGRESS, "rb") as file:   # only load a file you made: pickle can run code
+        with lzma.open(PROGRESS, "rb") as file:   # pickle: only load your own file
             table.update(pickle.load(file))
 
 
@@ -189,14 +185,14 @@ def legal_moves(game: Game) -> list[Move]:
 
 
 def first_guess(game: Game, attacking: bool, leaf: int) -> tuple[int, int]:
-    # (proof, disproof) for a position that has not been looked at.
+    # Numbers for a new position.
     if game.winner is not None:
         return INF, 0                       # the player to move has lost
     if game.over or (attacking and not game.can_win(game.player)):
         return (INF, 0) if attacking else (0, INF)
     if sg.playable_empties(game) <= leaf:
         return 1, 1
-    return 1, len(legal_moves(game))        # fewer replies looks easier to prove
+    return 1, len(legal_moves(game))        # fewer replies: easier
 
 
 def solve_leaf(game: Game, attacking: bool) -> tuple[int, int]:
@@ -205,16 +201,14 @@ def solve_leaf(game: Game, attacking: bool) -> tuple[int, int]:
     solved_leaves += 1
     if len(sg.table) > 500_000:             # keep memory level
         sg.table.clear()
-        sg.table[-1] = (0, 0, -1)           # tells fast_solve to keep its own table
+        sg.table[-1] = (0, 0, -1)           # keep our own table
     if result >= 0:
         remember(game, move, True)
     return (0, INF) if result >= (1 if attacking else 0) else (INF, 0)
 
 
 def search(game: Game, attacking: bool, leaf: int, proof_limit: int, disproof_limit: int) -> None:
-    # df-pn: work below this position until one of its numbers reaches its limit.
-    # "proof" is the work still needed to show the player to move gets what they
-    # want (a win if attacking, otherwise not losing).
+    # df-pn until a limit. proof: work left to show the mover gets a win (attacking) or not a loss.
     key: int = canonical(game)[0] * 2 + attacking
     sg.check_in()
     if sg.playable_empties(game) <= leaf:
@@ -232,7 +226,7 @@ def search(game: Game, attacking: bool, leaf: int, proof_limit: int, disproof_li
         proof: int = min(d for _, d in numbers)
         disproof: int = min(INF, sum(p for p, _ in numbers))
         best: int = min(range(len(numbers)), key=lambda i: numbers[i][1])
-        if len(table) >= MAX_ENTRIES:       # dropped ones are just worked out again
+        if len(table) >= MAX_ENTRIES:       # recomputed if needed
             for old in list(islice(table, 0, None, 2)):
                 del table[old]
         table[key] = proof, disproof

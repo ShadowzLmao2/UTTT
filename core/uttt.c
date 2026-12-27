@@ -1,4 +1,4 @@
-// Ultimate Tic-Tac-Toe exact solver: a C port of search() in solver.py.
+// C port of solver.py's search().
 //
 // Program:  gcc -O3 -march=native uttt.c -o uttt          then  ./uttt CODE
 // Library:  gcc -O3 -march=native -shared -fPIC -pthread -DUTTT_LIB uttt.c -o uttt.so
@@ -23,11 +23,10 @@ static int low_bit(unsigned x) { unsigned long i; _BitScanForward(&i, x); return
 
 #define FULL 511
 typedef uint64_t u64;
-// 81 squares (board * 9 + cell): boards 0-6 in lo, boards 7-8 in hi
+// 81 squares: boards 0-6 in lo, 7-8 in hi
 typedef struct { u64 lo, hi; } Sq;
-// A position is remembered by a fingerprint, not in full: 104 bits of hashes, so
-// two positions being taken for each other is far less likely than a hardware
-// fault. check is the first hash; data is the result plus 40 bits of the second.
+// Positions are stored as 104-bit fingerprints (collisions are negligible).
+// check: first hash; data: result plus 40 bits of the second.
 typedef struct { u64 check, data; } Entry;
 typedef struct { u64 h, extra; } Print;
 
@@ -36,15 +35,13 @@ static uint16_t COMPLETES[512], TWOS[512 * 512];
 static Sq SQUARES[512];                     // every square of a set of boards
 
 static Entry *table;
-static void *table_memory;                   // what table points into, for free()
+static void *table_memory;                   // for free()
 static u64 buckets;                         // a power of 2, two entries in each
 static int abort_all;                       // set to stop every thread
 
-// Positions near the end of the game are most of what is searched, and there is
-// little below each of them. They get a table small enough to stay in the CPU's
-// cache, which saves waiting on memory.
+// Late positions, the bulk of the search, use a small cache-sized table.
 #ifndef SPLIT
-#define SPLIT 63            // squares filled above which a position goes there
+#define SPLIT 63            // fill level that goes there
 #endif
 #ifndef SMALL_BITS
 #define SMALL_BITS 14       // 2^14 buckets of 32 bytes: 512 KB
@@ -62,43 +59,39 @@ static inline void add_bits(Sq *s, int b, u64 bits) {
     else s->hi |= bits << 9 * (b - 7);
 }
 
-// ---- learned move-ordering weights (see train_weights.py) ----
-// Each weight is a correction added to the hand-made score, which is counted in
-// 1/64ths here. With all of them zero the order is the same as with no learning.
+// ---- learned move ordering (train_weights.py) ----
+// Corrections to the hand score, in 1/64ths. All zero = no learning.
 #define SCALE 64
-#define PATTERNS 19683          // ways to fill a 3x3 board with two players: 3^9
+#define PATTERNS 19683          // 3x3 fillings: 3^9
 #define WEIGHTS (PATTERNS * 10 + 3)
 static int16_t weights[WEIGHTS];
-#define W_PLAY(p, c) weights[(p) * 9 + (c)]     // play cell c on a board that looks like p
-#define W_SEND(p) weights[PATTERNS * 9 + (p)]   // send the opponent to a board like p
+#define W_PLAY(p, c) weights[(p) * 9 + (c)]     // play c on board p
+#define W_SEND(p) weights[PATTERNS * 9 + (p)]   // send opponent to p
 #define W_FREE weights[PATTERNS * 10]           // let the opponent play anywhere
-#define W_SAME weights[PATTERNS * 10 + 1]       // send the opponent to the same board
-#define W_KILLER weights[PATTERNS * 10 + 2]     // the move that last cut a search short
+#define W_SAME weights[PATTERNS * 10 + 1]       // same board
+#define W_KILLER weights[PATTERNS * 10 + 2]     // last cutoff move
 static uint16_t TERNARY[512];                   // a 9-bit set as a base-3 number
-// the pattern of a board from one side: its own squares, and all taken squares
+// board pattern: own and taken squares
 static inline int pattern(int own, int used) { return TERNARY[own] + 2 * TERNARY[used ^ (own & used)]; }
 
 #ifdef UTTT_TRAIN
-// The moves of a position that were tried and failed before one worked.
-// The one that worked gets every part of its score raised, the others lowered.
+// On success, raise the working move's weights and lower the failed ones'.
 static const int TURN[8][9] = {
     {0, 1, 2, 3, 4, 5, 6, 7, 8}, {2, 5, 8, 1, 4, 7, 0, 3, 6}, {8, 7, 6, 5, 4, 3, 2, 1, 0},
     {6, 3, 0, 7, 4, 1, 8, 5, 2}, {2, 1, 0, 5, 4, 3, 8, 7, 6}, {6, 7, 8, 3, 4, 5, 0, 1, 2},
     {0, 3, 6, 1, 4, 7, 2, 5, 8}, {8, 5, 2, 7, 4, 1, 6, 3, 0}};
 static uint16_t TURNED[8][PATTERNS];
-static int train_depth = 81;    // learn only where at most this many squares are filled
+static int train_depth = 81;    // learn only up to this many filled
 typedef struct { int play, cell, send, is_free, same, killer; } Parts;
 
-// No weight may outgrow this (10 points of the hand-made score). Without it the
-// weights kept growing until they drowned out that score, and training made the
-// solver search more positions instead of fewer.
+// Weight cap (10 points): unbounded weights drowned the hand score and hurt.
 #define LIMIT (10 * SCALE)
 static void nudge(int16_t *w, int by) {
     int v = *w + by - *w * (by < 0 ? -by : by) / LIMIT;
     *w = (int16_t)(v > LIMIT ? LIMIT : v < -LIMIT ? -LIMIT : v);
 }
 static void learn(const Parts *p, int by) {
-    for (int t = 0; t < 8; t++) {   // rotations and mirror images teach the same thing
+    for (int t = 0; t < 8; t++) {   // symmetries teach the same
         nudge(&W_PLAY(TURNED[t][p->play], TURN[t][p->cell]), by);
         if (p->send >= 0) nudge(&W_SEND(TURNED[t][p->send]), by);
     }
@@ -148,7 +141,7 @@ static void init_tables(void) {
 #define USED (1ULL << 40)
 #define DEPTH(c) ((int)((c) >> 52))
 
-// The fingerprint of a key (at most 166 bits). h also picks the bucket.
+// Fingerprint of a key; h also picks the bucket.
 static inline Print fingerprint(u64 a, u64 b, u64 c) {
     u64 h = a * 0x9E3779B97F4A7C15ULL;
     h = (h ^ h >> 29 ^ b) * 0xBF58476D1CE4E5B9ULL;
@@ -159,8 +152,7 @@ static inline Print fingerprint(u64 a, u64 b, u64 c) {
     return f;
 }
 
-// Threads share the table without locks: check is saved XORed with data, so an
-// entry that another thread was half way through writing fails the test.
+// Lock-free: check is XORed with data, so torn writes fail the test.
 #define LOAD(x) __atomic_load_n(&(x), __ATOMIC_RELAXED)
 #define SAVE(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELAXED)
 static inline Entry get_entry(const Entry *e) {
@@ -182,29 +174,27 @@ static inline void store(Entry *e, Print f, int low, int high, int move, int dep
     Entry x = get_entry(&e[0]), y = get_entry(&e[1]);
     if (same(x, f)) put_entry(&e[0], n);
     else if (same(y, f)) put_entry(&e[1], n);
-    // the first slot keeps the bigger subtree (fewer squares filled)
+    // slot 0 keeps the bigger subtree
     else if (!(x.data & USED) || depth <= DEPTH(x.data)) { put_entry(&e[1], x); put_entry(&e[0], n); }
     else put_entry(&e[1], n);
 }
 
-// for the progress bar: which move each of the top levels of the tree is on
+// per top level move, for the progress bar
 #define LEVELS 8
 
-// What one thread's search keeps to itself. search() is handed a pointer to it:
-// Windows gcc emulates thread-local variables with a function call on every use,
-// which was costing time at every position.
+// Per-thread state, passed by pointer: thread-locals are slow on Windows gcc.
 typedef struct {
     u64 nodes;
     u64 expanded, probes;       // for the score: see uttt_work()
-    int (*check)(void);         // returns nonzero to stop the search
+    int (*check)(void);         // nonzero stops
     int stopped, ply, root_beta, killers[10];
     int at_move[LEVELS], move_count[LEVELS];
 } Thread;
 static __thread Thread thread = {.killers = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1}};
 
-// look ahead in the table only with this few squares filled (0 turns it off)
+// probe ahead up to this filled (0 = off)
 #define LOOK_AHEAD 65
-// True if the table already shows that `move` is worth at least beta.
+// Does the table show `move` reaches beta?
 static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, int their_won,
                       int closed, int move, int beta) {
     int b = move / 9, c = move % 9, bit = 1 << b;
@@ -228,7 +218,7 @@ static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int my_wo
         mine.lo |= lo; mine.hi |= hi; theirs.lo |= lo; theirs.hi |= hi;
     }
     int target = closed >> c & 1 ? -1 : c;
-    u64 a = theirs.lo, b_key = mine.lo;     // the child is seen from the opponent
+    u64 a = theirs.lo, b_key = mine.lo;     // child is opponent's view
     u64 c_key = theirs.hi | mine.hi << 18 | (u64)(target + 1) << 36;
     Print f = fingerprint(a, b_key, c_key);
     Entry *e = bucket(f.h, depth);
@@ -239,7 +229,7 @@ static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int my_wo
     return 0;
 }
 
-// 1 (win), 0 (draw) or -1 (loss) for the side to move, within alpha..beta.
+// 1, 0 or -1 for the mover, within alpha..beta.
 static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, int their_won,
                   int closed, int target, int alpha, int beta, int *root_move) {
     th->nodes++;
@@ -248,7 +238,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
     if (th->stopped) return 0;
     if (closed == FULL) return 0;
 
-    // Can each side still get three boards in a row?
+    // Can either side still win?
     if (!WINS[FULL & ~my_dead]) {
         if (alpha >= 0 || !WINS[FULL & ~their_dead]) return 0;
     } else if (beta <= 0 && !WINS[FULL & ~their_dead]) return 0;
@@ -256,7 +246,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
     Sq taken = {mine.lo | theirs.lo, mine.hi | theirs.hi};
     Sq k_mine = mine, k_theirs = theirs;
     int useless = my_dead & their_dead & ~closed;
-    if (useless) {      // only which squares are taken matters on these boards
+    if (useless) {      // only occupancy matters
         u64 lo = taken.lo & SQUARES[useless].lo, hi = taken.hi & SQUARES[useless].hi;
         k_mine.lo |= lo; k_mine.hi |= hi;
         k_theirs.lo |= lo; k_theirs.hi |= hi;
@@ -285,7 +275,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
         if (high <= alpha) return high;
     }
 
-    // squares where the opponent could win the whole game with their next move
+    // opponent's game-winning squares
     int threat[9] = {0}, threat_boards = 0;
     for (int m = COMPLETES[their_won] & ~closed; m; m &= m - 1) {
         int b = low_bit(m);
@@ -293,7 +283,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
         if (threat[b]) threat_boards |= 1 << b;
     }
 
-    // score the moves, leaving out those that let the opponent win at once
+    // score moves, dropping immediate losses
     int finishing = COMPLETES[my_won], last = th->killers[target + 1], count = 0;
     int scored[81];
 #ifdef UTTT_TRAIN
@@ -333,11 +323,10 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
                     score += SCALE * 10 + W_SAME;
                 } else if (threat[c]) continue;
                 int reply = board_of(taken, c);
-                // the opponent sees their squares first; include this move on its own board
+                // opponent's view; include this move
                 sent = pattern(board_of(theirs, c), b == c ? reply | 1 << c : reply);
                 score += W_SEND(sent) - SCALE * 10 * (9 - FILLED[reply]);
-                // try early the moves that let the reply threaten to win that board:
-                // over many positions this needs fewer searched
+                // moves allowing a threat first: searches less
                 if (COMPLETES[board_of(theirs, c)] & ~board_of(taken, c) & ~(b == c ? 1 << c : 0)) score += SCALE * 12;
             }
             if (move == last) score += SCALE * 10 + W_KILLER;
@@ -421,7 +410,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
 
 // ---- library interface ----
 
-// Zeroed room for the table, starting on a cache line so no bucket spans two.
+// Zeroed, cache-line aligned table.
 static int new_table(u64 n) {
     void *memory = calloc(n * 2 * sizeof *table + 63, 1);
     if (!memory) return 0;
@@ -431,7 +420,7 @@ static int new_table(u64 n) {
     return 1;
 }
 
-// Make room for at least `entries` positions (16 bytes each). 0 on failure.
+// Room for `entries` positions (16 bytes each). 0 on failure.
 EXPORT int uttt_init(u64 entries) {
     init_tables();
     u64 n = 1;
@@ -447,7 +436,7 @@ EXPORT int uttt_init(u64 entries) {
 
 EXPORT void uttt_clear(void) {
     memset(small_table, 0, sizeof small_table);
-    // fresh zeroed memory is much quicker than zeroing the whole table
+    // fresh memory beats zeroing
     if (!new_table(buckets) && table) memset(table, 0, buckets * 2 * sizeof *table);
 }
 
@@ -455,21 +444,20 @@ EXPORT void uttt_abort(int on) {
     __atomic_store_n(&abort_all, on, __ATOMIC_RELAXED);
 }
 
-// The work this thread has done since the last call: positions whose moves had
-// to be listed, and table look-ups made ahead of searching. Then starts again.
+// Work since last call (move lists, lookaheads), then reset.
 EXPORT void uttt_work(u64 *out) {
     out[0] = thread.expanded;
     out[1] = thread.probes;
     thread.expanded = thread.probes = 0;
 }
 
-// Like uttt_work(), but leaves the counts, so check() can see a search's work so far.
+// uttt_work() without the reset.
 EXPORT void uttt_peek(u64 *out) {
     out[0] = thread.expanded;
     out[1] = thread.probes;
 }
 
-// Use these WEIGHTS corrections from now on. 0 if `count` does not match.
+// Set WEIGHTS. 0 if count is wrong.
 EXPORT int uttt_set_weights(const int16_t *values, int count) {
     if (count != WEIGHTS) return 0;
     memcpy(weights, values, sizeof weights);
@@ -485,7 +473,7 @@ EXPORT void uttt_new_solve(void) {
     for (int i = 0; i < 10; i++) thread.killers[i] = -1;
 }
 
-// Returns the result, or -2 if callback() asked to stop.
+// -2 if callback() stopped it.
 EXPORT int uttt_search(u64 mine_lo, u64 mine_hi, u64 theirs_lo, u64 theirs_hi,
                        int my_dead, int their_dead, int my_won, int their_won,
                        int closed, int target, int alpha, int beta,
@@ -504,8 +492,7 @@ EXPORT int uttt_search(u64 mine_lo, u64 mine_hi, u64 theirs_lo, u64 theirs_hi,
     return th->stopped ? -2 : result;
 }
 
-// How far through its moves this thread's search is, 0 to 1. *question is 2
-// while asking "can I draw?" and 1 while asking "can I win?". Call from check().
+// Progress 0..1. *question: 1 = win?, 2 = draw?. Call from check().
 EXPORT double uttt_done(int *question) {
     double done = 0, weight = 1;
     Thread *th = &thread;
@@ -517,7 +504,7 @@ EXPORT double uttt_done(int *question) {
     return done;
 }
 
-// ---- find_hard_positions.py's candidates: random positions, mostly variations ----
+// ---- random candidates for hardPos.py ----
 
 typedef struct { int marks[2][9], won[2], closed, player, target, winner; } Board;
 
@@ -541,7 +528,7 @@ static u64 draw(u64 *state, u64 n) {        // 0 to n - 1
     return x % n;
 }
 
-// As repeat_key(): the smallest description over the 8 rotations and mirrors.
+// Like repeat_key(): smallest over the 8 symmetries.
 static void board_key(const Board *g, const int *perms, int *key) {
     for (int s = 0; s < 8; s++) {
         const int *perm = perms + s * 9;
@@ -581,9 +568,8 @@ static void board_features(const Board *g, int *f) {
     memcpy(f, values, sizeof values);
 }
 
-// Makes `tries` attempts at a position with `empties` open squares and returns
-// how many hit it. Moves are board * 9 + cell. `parents` holds `count` games of
-// 81 slots each. Each hit fills 81 moves, its length, 11 key and 9 feature numbers.
+// `tries` attempts at `empties` open; returns hits. parents: `count` games of 81 slots.
+// Each hit: 81 moves, length, 11 key and 9 feature numbers.
 EXPORT int uttt_candidates(const int *parents, const int *sizes, int count, int empties,
                            double fresh, int tries, const int *perms, u64 *state,
                            int *moves, int *lengths, int *keys, int *features) {
@@ -624,13 +610,12 @@ EXPORT int uttt_candidates(const int *parents, const int *sizes, int count, int 
     return hits;
 }
 
-// ---- rate_moves.py's search: a fixed number of moves ahead ----
+// ---- rate_moves.py's lookahead ----
 
 #define AHEAD_WIN 1000000
 #define AHEAD_NEAR (AHEAD_WIN - 1000)
 #define AHEAD (1 << 22)
-// exact key in a, b, c; an entry is empty while c is 0. packed holds, from the low
-// end: low and high (21 bits each, plus AHEAD_WIN), the best move + 1 (7), the tag (15).
+// Key in a, b, c (c = 0: empty). packed from low: low, high (21 bits), move + 1 (7), tag (15).
 typedef struct { u64 a, b, c, packed; } Ahead;
 static Ahead *ahead;
 
@@ -656,10 +641,10 @@ static int guess_value(const Board *g) {
 
 static __thread int ahead_killer[82][2], ahead_history[2][81];
 
-// The board's 8 rotations and mirrors: where each cell (or board) goes, and back.
+// Where each cell goes under each symmetry, and back.
 static uint8_t turn_to[8][9], turn_from[8][9];
 static uint16_t turned[8][512];
-#define TURN_MARKS 8        // mirrored positions are only worth finding this early
+#define TURN_MARKS 8        // only worth it early
 
 static void init_turns(void) {
     if (turned[7][FULL]) return;
@@ -678,7 +663,7 @@ static void init_turns(void) {
     }
 }
 
-// As search(). `unknown` is what an unfinished line is worth to `mover`; 0 means evaluate.
+// `unknown`: value of unfinished lines for `mover` (0 = evaluate).
 static int look(const Board *g, int depth, int alpha, int beta, int mover, int unknown) {
     if (g->winner >= 0) return -AHEAD_WIN;
     if (g->closed == FULL) return 0;
@@ -695,7 +680,7 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
         marks += FILLED[g->marks[0][b] | g->marks[1][b]];
     }
     key[2] |= (u64)(g->target + 1) << 57 | (u64)g->player << 61 | 1ULL << 62;
-    // early on, rotated and mirrored positions share one table entry
+    // early mirrored positions share entries
     if (marks <= TURN_MARKS && depth >= 3)
         for (int s = 1; s < 8; s++) {
             u64 other[3] = {0, 0, 0};
@@ -720,8 +705,7 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
     Ahead *e = &ahead[(hash ^ hash >> 29) & (AHEAD - 1)];
     int tag = (int)extra << 1 | mover;
     int low = -AHEAD_WIN, high = AHEAD_WIN, first = -1;
-    // the same kind of search: the move is worth trying first at any depth, but
-    // the bounds only hold for the depth and side they were found with
+    // move helps at any depth; bounds need same depth and side
     if (e->a == key[0] && e->b == key[1] && e->c == key[2] && ((int)(e->packed >> 49) >> 1 & 3) == (int)(extra & 3)) {
         first = (int)(e->packed >> 42 & 127) - 1;
         if (first >= 0 && turn) first = turn_from[turn][first / 9] * 9 + turn_from[turn][first % 9];
@@ -739,8 +723,7 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
         for (int m = FULL & ~(g->marks[0][b] | g->marks[1][b]); m; m &= m - 1)
             moves[count++] = b * 9 + low_bit(m);
     }
-    // the best move from last time, then moves that win a board, then the rest
-    // then moves that cut off elsewhere at this depth, and ones that often have
+    // order: last best, board wins, others' cutoffs
     int order[81], rank[81], n = 0;
     for (int i = 0; i < count; i++) {
         int m = moves[i], b = m / 9, c = m % 9;
@@ -757,8 +740,7 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
     for (int i = 0; i < n; i++) {
         Board next = *g;
         board_play(&next, order[i] / 9, order[i] % 9);
-        // After the first move, only ask whether a move beats the best so far,
-        // which is much quicker, and search it properly if it does.
+        // Null-window first; full search only if it beats the best.
         int ceiling = i && depth > 2 && floor + 1 < beta ? floor + 1 : beta, value;
         for (;;) {
             value = -look(&next, depth - 1, -ceiling - (ceiling > AHEAD_NEAR) + (ceiling < -AHEAD_NEAR),
@@ -788,8 +770,7 @@ static int look(const Board *g, int depth, int alpha, int beta, int mover, int u
     return best;
 }
 
-// The value of a position (the 24 numbers of a Board) for the player to move.
-// Returns 0 if there is no room for the table.
+// Value for the mover (24 board numbers). 0 if out of memory.
 EXPORT int uttt_lookahead(const int *state, int depth, int mover, int unknown, int *value) {
     init_tables();
     init_turns();
@@ -800,8 +781,7 @@ EXPORT int uttt_lookahead(const int *state, int depth, int mover, int unknown, i
     return 1;
 }
 
-// The same inside a window, for when only the best move is wanted: a value at
-// or below alpha, or at or above beta, is only a bound.
+// Windowed: outside it, the value is only a bound.
 EXPORT int uttt_lookwindow(const int *state, int depth, int alpha, int beta, int *value) {
     init_tables();
     init_turns();
@@ -812,10 +792,10 @@ EXPORT int uttt_lookwindow(const int *state, int depth, int alpha, int beta, int
     return 1;
 }
 
-// ---- shorten.py's search: a move order with fewer board digits ----
+// ---- shorten search: fewer board digits ----
 
 #define SEEN (1 << 21)
-// a dead end: its fingerprint, with the budget that failed (plus 1) from bit 40 of data
+// dead end: fingerprint, failed budget + 1 from bit 40
 typedef Entry Seen;
 
 typedef struct {
@@ -866,7 +846,7 @@ static int place(Short *s, int player, int target, int budget) {
             int c = low_bit(cells);
             int marks = s->placed[player][b] | 1 << c, wins = WINS[marks];
             if (wins) {
-                // a board can't close while it still has marks to be placed
+                // closing board must be complete
                 if ((s->left[player][b] ^ 1 << c) || s->left[other][b]) continue;
                 if (WINS[s->won[player] | 1 << b] && s->count + 1 < s->total) continue;
             }
@@ -920,7 +900,7 @@ static int place(Short *s, int player, int target, int budget) {
     return 0;
 }
 
-// The board digits a move order needs.
+// Board digits needed.
 static int board_digits(const int *moves, int total) {
     int marks[2][9] = {{0}}, closed = 0, target = -1, digits = 0;
     for (int i = 0; i < total; i++) {
@@ -933,9 +913,8 @@ static int board_digits(const int *moves, int total) {
     return digits;
 }
 
-// marks: X's nine boards then O's. Looks for under `limit` board digits.
-// 1: the fewest found, moves filled. 2: found fewer, moves filled, but ran out of
-// time before ruling out fewer still. 0: none is shorter. -1: out of time. -2: no memory.
+// marks: X's boards, then O's. Seeks under `limit` digits.
+// 1: fewest found. 2: fewer found, timed out. 0: none. -1: timed out. -2: no memory.
 EXPORT int uttt_shorten(const int *marks, int goal_target, int limit, double seconds, int *moves) {
     init_tables();
     Short s = {0};
@@ -960,8 +939,7 @@ EXPORT int uttt_shorten(const int *marks, int goal_target, int limit, double sec
 
     int trial[81];
     s.moves = trial;
-    // Takes turns between the lowest length not yet ruled out and one digit under
-    // the best so far, so a saving is kept even when proving the shortest is too slow.
+    // Alternates the lowest untried length with best - 1, so savings are kept early.
     int low = s.shortfall > 1 ? s.shortfall : 1, high = limit, found = 0;
     double attempt[2] = {2000, 2000};
     for (int turn = 0; low < high; turn++) {
@@ -1008,7 +986,7 @@ static void play(int b, int c) {
     player ^= 1;
 }
 
-// One digit per move, plus the board first when the player may move anywhere.
+// One digit per move, plus the board when free.
 static int read_code(const char *s) {
     while (*s) {
         if (*s < '1' || *s > '9') return 0;

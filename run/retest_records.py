@@ -1,27 +1,18 @@
-# Solves every position in hardest_pos_records.txt again and compares the times.
-# Each record is rewritten as soon as it is solved, with the new time (even if it
-# is shorter) and the new score (estimated solve time, the same on every device).
+# Re-solves records.txt, updating each time and score.
 #
-#     python retest_records.py                     retest every record (press Q or Ctrl+C to stop)
-#     python retest_records.py 25 27 30    only these numbers of open squares
-#     python retest_records.py 9-20        every record from 9 to 20
-#     python retest_records.py 40-30       a range backwards
-#     python retest_records.py 9-20 30,35  ranges and numbers together
-#     python retest_records.py --back      look for harder records, see below (ranges work too)
+#     python retest_records.py                     all (Q/Ctrl+C stops)
+#     python retest_records.py 25 27 30
+#     python retest_records.py 9-20
+#     python retest_records.py 40-30
+#     python retest_records.py 9-20 30,35
+#     python retest_records.py --back      find harder records
+#     python retest_records.py --fill      improve outliers
+#     python retest_records.py --fill --time 300    per number (default 60)
+#     python retest_records.py --fill --tries 50    removal attempts
 #
-# --back goes through the records from the fewest open squares up. Where one has a
-# longer time than the next record (which has more open squares), it takes back
-# one move in every possible way and solves each result.
-# Any that beats the record for its own number of open squares is saved.
-#     python retest_records.py --fill      improve outliers, see below (ranges work too)
-#     python retest_records.py --fill --time 300    spend up to 300 s on each (default 60)
-#     python retest_records.py --fill --tries 50    try up to 50 positions made by removing marks
-#
-# --fill finds outliers: a record with a lower score than one with fewer open
-# squares, or a number with no record. For each, it takes a harder record from
-# above (fewer open squares, the nearest first) and removes X's and O's until the
-# number of open squares matches. One is removed if the record is one number up.
-# If none of those is hard enough, it changes the last moves of hard records.
+# --back: where a record is slower than the next, undo one move every way and save new records.
+# --fill: for records scoring under a fuller one (or missing), remove marks from harder records,
+# then vary their last moves.
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
@@ -49,30 +40,28 @@ class Quit(Exception):
 
 
 def show_bar(text: str) -> None:
-    # Draw over the bottom line. An empty text clears it. Skipped if the output
-    # is going to a file, where redrawing would leave a mess.
+    # Redraw bottom line; not when piped.
     if sys.stdout.isatty():
         print(f"\r{text:<70}" + ("" if text else "\r"), end="", flush=True)
 
 
 def bar(at: int, count: int, number: int, done: float, question: str, seconds: float) -> str:
-    # Records finished, then how far the current solve is through its moves.
+    # Records done and current progress.
     filled: int = int(done * 20)
     return (f"record {at}/{count} ({number} open) [{'#' * filled}{'-' * (20 - filled)}]"
             f" {done:4.0%} {question:<5} {seconds:.0f} s")
 
 
 def stop_on_q(pressed: Callable[[], bool], current: list) -> Callable[[], None]:
-    # A stand-in for the solver's check_in(), which search() calls now and then,
-    # so Q works and the progress bar moves in the middle of a solve.
-    # `current` is [which record, how many records, open squares, start time].
+    # check_in() stand-in so Q and the bar work.
+    # current: [record, count, open, start].
     plain: Callable[[], None] = sg.check_in
     checked: float = 0.0
 
     def check_in() -> None:
         nonlocal checked
         plain()
-        if time.monotonic() - checked >= 0.1:     # looking too often would slow the solve
+        if time.monotonic() - checked >= 0.1:     # throttle checks
             checked = time.monotonic()
             if pressed():
                 raise Quit
@@ -85,8 +74,7 @@ def stop_on_q(pressed: Callable[[], bool], current: list) -> Callable[[], None]:
 
 
 def retest_records(only: list[int] | None = None) -> None:
-    # Call with no argument for every record, or a list or range() of open-square
-    # counts, which are retested in the order given.
+    # All records, or the listed counts, in order.
     records: dict[int, list[str]] = load_records()
     wanted: list[int] = list(dict.fromkeys(only)) if only else sorted(records)   # no repeats
     numbers: list[int] = [n for n in wanted if n in records]
@@ -123,7 +111,7 @@ def retest_records(only: list[int] | None = None) -> None:
                 now_total += seconds
                 change: str = f"{(seconds - saved) / saved:+.0%}" if saved else "n/a"
                 print(f"{number:>4}  {timing(saved):>9}  {timing(seconds):>9}  {seconds - saved:>+11.3f}  {change:>7}  {score:>12,}", flush=True)
-                # reload first, in case a search saved a new record meanwhile
+                # reload in case a search saved
                 latest: dict[int, list[str]] = load_records()
                 row: list[str] = latest[number]
                 if row[2] == records[number][2]:
@@ -141,8 +129,7 @@ def retest_records(only: list[int] | None = None) -> None:
 
 
 def legal_order(goal: Game, limit: int = 3_000, restarts: int = 12) -> str:
-    # A code for any legal game that reaches `goal`, or "" if none is found.
-    # Much quicker than shorten(), which goes on looking for the shortest one.
+    # Any legal code reaching `goal`, or "". Faster than shorten().
     moves: list[tuple[int, int]] = []
     failed: set[tuple] = set()
     placed: list[list[int]] = [[0] * 9, [0] * 9]
@@ -156,8 +143,7 @@ def legal_order(goal: Game, limit: int = 3_000, restarts: int = 12) -> str:
     def closed(b: int) -> bool:
         return (WINS[placed[0][b]] or WINS[placed[1][b]] or placed[0][b] | placed[1][b] == FULL)
 
-    # Marks still to place, kept up to date so stuck() needn't recount them:
-    # need[p][b] on board b, and sends[p][c] on cell c of any board.
+    # Marks left: need[p][b] per board, sends[p][c] per cell.
     start_need: list[list[int]] = [[len(sg.BITS[m]) for m in marks] for marks in goal.marks]
     start_sends: list[list[int]] = [[sum(m >> c & 1 for m in marks) for c in range(9)] for marks in goal.marks]
     need: list[list[int]] = [row[:] for row in start_need]
@@ -165,8 +151,7 @@ def legal_order(goal: Game, limit: int = 3_000, restarts: int = 12) -> str:
     shut_boards: tuple[int, ...] = sg.BITS[goal.closed]
 
     def stuck(target: int | None) -> bool:
-        # Each move still to make needs the opponent to send its player to that
-        # board first, or to give a free choice. True if there aren't enough.
+        # True if too few moves can send players where marks are needed.
         turn: int = len(moves) % 2
         for q in (0, 1):
             sent: list[int] = sends[1 - q]
@@ -179,7 +164,7 @@ def legal_order(goal: Game, limit: int = 3_000, restarts: int = 12) -> str:
                     short += wanted - supply
             if short:
                 free: int = int(target is None and q == turn)
-                for b in shut_boards:       # once it closes, sending there is a free choice
+                for b in shut_boards:       # closed: free choice
                     free += sent[b]
                 if short > free:
                     return True
@@ -204,19 +189,18 @@ def legal_order(goal: Game, limit: int = 3_000, restarts: int = 12) -> str:
                 placed[p][b] |= 1 << c
                 shut: bool = closed(b)
                 after: int | None = None if closed(c) else c
-                # a board can't close while it still needs marks, the game must
-                # not end early, and whoever is sent to a board needs a mark there
+                # board can't close early, game can't end, receiver needs a mark
                 fine: bool = not (shut and (left(0, b) or left(1, b)))
                 if fine and after is not None and len(moves) + 1 < total:
                     fine = bool(left(1 - p, after))
                 if fine and WINS[placed[p][b]]:
                     won: int = sum(1 << n for n in range(9) if WINS[placed[p][n]])
                     fine = not WINS[won]
-                if fine:        # go first where the opponent has the most to place
+                if fine:        # opponent's busiest first
                     room: int = 99 if after is None else bin(left(1 - p, after)).count("1")
                     options.append((room, b, c))
                 placed[p][b] ^= 1 << c
-        # after the first attempt, mix the order up to get out of dead ends
+        # shuffle after the first try
         rng.shuffle(options)
         options.sort(key=lambda option: option[0] + rng.random() * spread, reverse=True)
         for _, b, c in options:
@@ -244,14 +228,12 @@ def legal_order(goal: Game, limit: int = 3_000, restarts: int = 12) -> str:
         if extend(None):
             return sg.encode(Game(), moves)
         if tried <= limit:
-            break       # searched everything: no game reaches it
+            break       # unreachable
     return ""
 
 
 def moves_back(game: Game) -> list[Game]:
-    # Every position that could have been one move before `game`. The move taken
-    # back belongs to the player who just moved, and must have sent the opponent
-    # where they are now. Whether each can really happen is checked afterwards.
+    # Possible positions one move before `game` (not yet checked as reachable).
     mover: int = 1 - game.player
     found: list[Game] = []
     for b in range(9):
@@ -260,10 +242,10 @@ def moves_back(game: Game) -> list[Game]:
                 continue
             left: int = game.marks[mover][b] ^ 1 << c
             if WINS[left]:
-                continue        # the board was already won, so this was not the last move
+                continue        # board was already won
             if game.target != (None if game.closed >> c & 1 else c):
-                continue        # that move would have sent the opponent elsewhere
-            for target in (b, None):        # forced to this board, or free to choose
+                continue        # wrong target
+            for target in (b, None):        # forced or free
                 before: Game = Game()
                 before.marks = [list(game.marks[0]), list(game.marks[1])]
                 before.marks[mover][b] = left
@@ -274,13 +256,13 @@ def moves_back(game: Game) -> list[Game]:
                     if (before.won[0] | before.won[1]) >> board & 1 or before.marks[0][board] | before.marks[1][board] == FULL:
                         before.closed |= 1 << board
                 before.player, before.target = mover, target
-                if before.is_legal(b, c):   # it must be possible to play the move again
+                if before.is_legal(b, c):   # must be replayable
                     found.append(before)
     return found
 
 
 def search_back(only: list[int] | None = None) -> None:
-    # Call with no argument to go through every record.
+    # No argument: all records.
     plain_check_in: Callable[[], None] = sg.check_in
     print("Press Q to stop.", flush=True)
     saved: int = 0
@@ -290,7 +272,7 @@ def search_back(only: list[int] | None = None) -> None:
             check_in: Callable[[], None] = stop_on_q(pressed, current)
             number: int = 0
             while True:
-                # read again each time, so a record saved just now is used next
+                # reread for new records
                 records: dict[int, list[str]] = load_records()
                 later: list[int] = sorted(n for n in records if n > number)
                 if len(later) < 2:
@@ -338,14 +320,14 @@ def search_back(only: list[int] | None = None) -> None:
 
 
 def is_outlier(records: dict[int, list[str]], number: int) -> tuple[bool, int]:
-    # Also returns the highest score among records with fewer open squares.
+    # Also the best score with fewer open.
     above: int = max((int(row[3]) for n, row in records.items() if n < number and len(row) > 3), default=0)
     held: list[str] | None = records.get(number)
     return above > 0 and (not held or len(held) < 4 or int(held[3]) < above), above
 
 
 def removals(source: Game, number: int) -> Iterator[Game]:
-    # Positions with `number` open squares, made by removing marks from `source`.
+    # Remove marks from `source` to get `number` open.
     gap: int = number - sg.playable_empties(source)
     marks: list[tuple[int, int, int]] = [(p, b, c) for p in (0, 1) for b in range(9) for c in range(9)
                                          if source.marks[p][b] >> c & 1]
@@ -355,7 +337,7 @@ def removals(source: Game, number: int) -> Iterator[Game]:
     if gap == 1:
         choices: list = [(mark,) for mark in marks]
         rng.shuffle(choices)
-    else:       # too many to list, so pick at random
+    else:       # too many: sample
         choices = [rng.sample(marks, gap) for _ in range(2000)]
     changed: list[Game] = []
     for removed in choices:
@@ -365,7 +347,7 @@ def removals(source: Game, number: int) -> Iterator[Game]:
             game.marks[p][b] &= ~(1 << c)
         difference: int = sum(bin(m).count("1") for m in game.marks[0]) - sum(bin(m).count("1") for m in game.marks[1])
         if difference not in (0, 1):
-            continue            # X and O take turns, so these counts can't happen
+            continue            # impossible X/O counts
         for board in range(9):
             for p in (0, 1):
                 if WINS[game.marks[p][board]]:
@@ -376,7 +358,7 @@ def removals(source: Game, number: int) -> Iterator[Game]:
             continue
         game.player = difference
         changed.append(game)
-    # first keep the board the player was sent to, then try the other choices
+    # keep target first
     for first in (True, False):
         for game in changed:
             usual: int | None = source.target
@@ -440,8 +422,7 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
                             break
                     if own >= above or solved >= tries:
                         break
-                # Removing marks gives only a few positions. If none was enough, change
-                # the last moves of hard records, as hardPos.py does.
+                # If removal fails, vary last moves.
                 if own < above:
                     records = load_records()
                     parents: list = [moves_of(records[n][2]) for n in [*sources, number] if n in records]
@@ -489,18 +470,14 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
 
 
 # ---- Shorten codes (--shorten) ----
-# Finds a shorter digit code for the same position.
 #
-#     python retest_records.py --shorten CODE                no time limit; Q shows the best so far
-#     python retest_records.py --shorten                     shorten every code in hardest_pos_records.txt
-#     python retest_records.py --shorten CODE --time 120     stop after 120 s
-# Shortening every record keeps a limit of 60 s per code (--time changes it).
+#     python retest_records.py --shorten CODE              Q shows best so far
+#     python retest_records.py --shorten                   all records, 60 s each
+#     python retest_records.py --shorten CODE --time 120
 #
-# The marks on the board fix the number of moves. The only characters that can be
-# saved are the extra board digits, written when a player may move anywhere.
-# So this looks for another legal move order that has fewer of those.
+# Only board digits can be saved, so look for a move order needing fewer.
 
-MAX_FAILED: int = 2_000_000     # remembered dead ends before they are dropped
+MAX_FAILED: int = 2_000_000     # cap on dead ends
 
 
 class Stop(Exception):
@@ -509,24 +486,19 @@ class Stop(Exception):
 
 def shorten(code: str, seconds: float = 60, position: Game | None = None,
             stop: Callable[[], bool] = lambda: False) -> tuple[str, bool]:
-    # The shortest code found, and whether it is proven to be the shortest.
-    #
-    # Think of a move as an arrow from the board it is on to the board it sends
-    # the opponent to. An X arrow into a board should be followed by an O arrow
-    # out of it (and the other way round). Every arrow with nothing to follow
-    # costs a board digit, which shows early that a move order cannot work.
-    # Or give a `position` instead of a code: the result is then a code that
-    # reaches it, or "" if none was found. The search ends early once stop() is true.
+    # (shortest code found, proven?).
+    # Each move points from its board to the next; unmatched arrows cost a board digit.
+    # With `position`, returns a code reaching it or "". stop() ends early.
     code = "".join(code.split())
     goal: Game = from_moves(code) if position is None else position
-    # marks still to place for X and O, one bit per square (board * 9 + cell)
+    # marks to place, bit per square
     left: list[int] = [sum(goal.marks[p][b] << 9 * b for b in range(9)) for p in (0, 1)]
     total: int = bin(left[0]).count("1") + bin(left[1]).count("1")
     placed: list[list[int]] = [[0] * 9, [0] * 9]
     won: list[int] = [0, 0]
     closed: int = 0
     moves: list[Move] = []
-    # spare[v * 2 + p]: p's arrows out of board v, minus the other player's arrows into it
+    # spare[v * 2 + p]: p's moves from v minus opponent's into it
     spare: list[int] = [0] * 18
     for p in (0, 1):
         for square in range(81):
@@ -535,20 +507,19 @@ def shorten(code: str, seconds: float = 60, position: Game | None = None,
                 spare[square % 9 * 2 + 1 - p] -= 1
     short: int = sum(n for n in spare if n > 0)     # arrows with nothing to follow
 
-    if sg.fast_shorten:     # the same search in C, much quicker
+    if sg.fast_shorten:     # C version, much faster
         found, proven = sg.fast_shorten(goal.marks, -1 if goal.target is None else goal.target,
                                         len(code) - total if position is None else total, seconds, stop)
         return (code if found is None else sg.encode(Game(), found)), proven
 
-    failed: dict[tuple[int, int, int], int] = {}    # position -> budget that was not enough
+    failed: dict[tuple[int, int, int], int] = {}    # position -> failed budget
     rng: random.Random = random.Random(1)
     deadline: float = time.monotonic() + seconds
-    cap: int = 0            # positions this attempt may still visit
+    cap: int = 0            # node limit
     shuffle: bool = False
 
     def search(player: int, target: int, budget: int) -> bool:
-        # Place the remaining marks using at most `budget` board digits.
-        # `target` is the board that must be played in, or -1 for any.
+        # Place the rest with <= `budget` board digits; target -1 = any.
         nonlocal closed, short, cap, deadline
         if len(moves) == total:
             return target == (-1 if goal.target is None else goal.target)
@@ -581,13 +552,13 @@ def shorten(code: str, seconds: float = 60, position: Game | None = None,
                 marks: int = placed[player][b] | 1 << c
                 wins: bool = WINS[marks]
                 if wins:
-                    # a board can't close while it still has marks to be placed
+                    # board can't close early
                     if (mine ^ 1 << (b * 9 + c)) >> 9 * b & FULL or left[other] >> 9 * b & FULL:
                         continue
                     if WINS[won[player] | 1 << b] and len(moves) + 1 < total:
                         continue        # the game would end too early
                 shut: bool = bool(closed >> c & 1) or c == b and (wins or marks | placed[other][b] == FULL)
-                # try moves first that leave the fewest arrows with nothing to follow
+                # fewest unmatched first
                 rank: float = ((spare[c * 2 + other] >= 0) - (spare[b * 2 + player] > 0)
                                + (shut or spare[c * 2 + other] < 0) * 0.5)
                 if shuffle:
@@ -633,13 +604,12 @@ def shorten(code: str, seconds: float = 60, position: Game | None = None,
         failed[key] = budget
         return False
 
-    # board digits in the code given, or any number of them for a position
+    # current digits, or any
     limit: int = len(code) - total if position is None else total + 1
     budget: int = max(short, 1) if total else 0     # no code can use fewer than this
     attempt: float = 2000
-    # Bottom up: try the fewest board digits first and allow one more each time
-    # that is ruled out, so the first code found is the shortest. Each budget gets
-    # short attempts in varying orders, each longer than the last.
+    # Allow one more digit each round, so the first found is shortest.
+    # Retry with longer, shuffled attempts.
     while budget < limit:
         cap = int(attempt)
         try:
@@ -653,11 +623,11 @@ def shorten(code: str, seconds: float = 60, position: Game | None = None,
             continue
         budget += 1
         attempt, shuffle = 2000, False
-    return code, True           # every shorter length was ruled out
+    return code, True           # nothing shorter exists
 
 
 def try_shorten(job: tuple[str, float]) -> tuple[str, bool, str]:
-    # shorten() for a worker: (code, proven, what was wrong with the code).
+    # Worker: (code, proven, error).
     try:
         return *shorten(*job), ""
     except ValueError as error:
@@ -665,14 +635,14 @@ def try_shorten(job: tuple[str, float]) -> tuple[str, bool, str]:
 
 
 def shorten_records(seconds: float) -> None:
-    # Shorten each saved code. The position stays the same, so the other columns do too.
+    # Shorten all saved codes.
     if not os.path.exists(RECORDS):
-        print("There is no hardest_pos_records.txt yet.")
+        print("There is no records.txt yet.")
         return
     records: dict[int, list[str]] = load_records()
     rows: list[list[str]] = [records[n] for n in sorted(records, reverse=True)]     # most open first
     print("Press Q to stop. Codes already shortened are kept.", flush=True)
-    # one code per core at a time; leaving the block stops the workers
+    # one per core
     with multiprocessing.Pool() as pool, keyboard() as pressed:
         results = pool.imap(try_shorten, [(row[2], seconds) for row in rows])
         for row in rows:
@@ -698,7 +668,7 @@ def shorten_records(seconds: float) -> None:
 def shorten_main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description="Shorten a position's digit code.")
     parser.add_argument("code", nargs="?", help="digit code of the position (none: shorten all the records)")
-    parser.add_argument("--records", action="store_true", help="shorten the codes in hardest_pos_records.txt")
+    parser.add_argument("--records", action="store_true", help="shorten the codes in records.txt")
     parser.add_argument("--time", type=float,
                         help="seconds to search each code (default: no limit for a CODE, 60 for the records)")
     args: argparse.Namespace = parser.parse_args()
@@ -714,7 +684,7 @@ def shorten_main() -> None:
             best, proven = shorten(args.code, float("inf") if args.time is None else args.time, stop=pressed)
     except ValueError as error:
         parser.error(str(error))
-    except KeyboardInterrupt:      # only the Python search, which has nothing to show until it ends
+    except KeyboardInterrupt:      # Python search has no partial result
         print("Stopped before anything shorter was found.")
         return
     saved: int = len("".join(args.code.split())) - len(best)

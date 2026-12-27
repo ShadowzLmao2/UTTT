@@ -1,13 +1,11 @@
-# Times the solver on the saved slow positions (slow_pos.txt) and a few
-# random games at each step, going further back each time. Slow random games are
-# added to the file, and with 1 core the saved times are brought up to date.
+# Times the solver on slow_pos.txt and random games. Slow random games are saved.
 #
-#     python benchmark.py --test                 check the answers are still correct
+#     python benchmark.py --test                 check correctness
 #     python benchmark.py                        default test
-#     python benchmark.py 20 25 30               choose the open-square counts
-#     python benchmark.py --games 20 --limit 60  more games, longer time limit
-#     python benchmark.py 30 33 --cores 6        use 6 CPU cores
-#     python benchmark.py --warmup 5             warm up for longer (0 turns it off)
+#     python benchmark.py 20 25 30               open-square counts
+#     python benchmark.py --games 20 --limit 60  more games, longer limit
+#     python benchmark.py 30 33 --cores 6
+#     python benchmark.py --warmup 5             0 turns warmup off
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
@@ -25,8 +23,7 @@ from game import Move
 
 
 def random_game(rng: random.Random, empties: int) -> tuple[Game, list[Move]]:
-    # Play random moves until at most `empties` squares are playable.
-    # Returns the game and its (board, cell) moves.
+    # Random play to at most `empties` open. Returns (game, moves).
     while True:
         game: Game
         moves: list[Move]
@@ -41,7 +38,7 @@ def random_game(rng: random.Random, empties: int) -> tuple[Game, list[Move]]:
 
 
 def warm_up(seconds: float) -> None:
-    # Solve throwaway positions, so Python is at full speed before timing starts.
+    # Warm up Python before timing.
     rng: random.Random = random.Random(0)
     end: float = time.perf_counter() + seconds
     while time.perf_counter() < end:
@@ -54,16 +51,16 @@ def warm_up(seconds: float) -> None:
 
 
 def timed_solve(game: Game, limit: float, cores: int, warmup: float) -> tuple[float, bool]:
-    # Return (seconds, finished). Gives up after `limit` seconds.
+    # (seconds, finished), up to `limit`.
     timed_out: threading.Event = threading.Event()
 
     def stop() -> None:
         timed_out.set()
         _thread.interrupt_main()  # works on Windows too
 
-    sg.shutdown()  # fresh workers, so no game helps the next one
+    sg.shutdown()  # fresh workers each game
     sg.table.clear()
-    if cores > 1:           # new workers are cold, so warm them up before the clock starts
+    if cores > 1:           # warm them before timing
         sg.prepare(cores, functools.partial(warm_up, warmup))
     timer: threading.Timer = threading.Timer(limit, stop)
     start: float = time.perf_counter()
@@ -78,7 +75,7 @@ def timed_solve(game: Game, limit: float, cores: int, warmup: float) -> tuple[fl
     return time.perf_counter() - start, not timed_out.is_set()
 
 
-# --test: check solve() against a plain search with no shortcuts.
+# --test: compare with plain search.
 def legal(g: Game) -> list[Move]:
     return [(b, c) for b in range(9) for c in range(9) if g.is_legal(b, c)]
 
@@ -99,7 +96,7 @@ def brute(g: Game) -> int:
 
 
 def test() -> None:
-    # Check the answers, then time the solver.
+    # Check answers, then time.
     rng: random.Random = random.Random(0)
     for _ in range(500):
         g: Game = random_game(rng, rng.randint(1, 9))[0]
@@ -161,7 +158,7 @@ def main() -> None:
                 done: bool
                 taken, done = timed_solve(from_moves(code), args.limit, args.cores, args.warmup)
                 saved.append(f"{taken:.2f}s" if done else f">{args.limit:g}s")
-                if args.cores == 1:     # an unfinished one keeps its longer time
+                if args.cores == 1:     # unfinished keeps longer time
                     add_slow(empties, taken if done else max(before, taken), code)
             times: list[float]
             unfinished: int

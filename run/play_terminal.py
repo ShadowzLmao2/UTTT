@@ -1,10 +1,11 @@
-# Terminal games. `--solve` starts solve mode (solve_position.py) instead.
+# Terminal games.
 #
-#     python play_terminal.py                       two people play
-#     python play_terminal.py --ai o                you are X, the computer is O (or --ai x)
-#     python play_terminal.py --ai both             the computer plays both sides
-#     python play_terminal.py --ai both --depth 8   look exactly 8 moves ahead
-#     python play_terminal.py --3x3                 ordinary 3x3 tic-tac-toe
+#     python play_terminal.py                       two players
+#     python play_terminal.py --ai o                vs computer (or x)
+#     python play_terminal.py --ai both
+#     python play_terminal.py --ai both --depth 8
+#     python play_terminal.py --3x3                 ordinary tic-tac-toe
+#     python play_terminal.py --solve               solve mode
 
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
@@ -12,11 +13,8 @@ import sys
 from config import *
 
 
-# ---- Rules and state for the text version of the game ----
-# This is separate from game.py, and numbers things differently:
-#   grid[x][y]  x = column 0-8, y = row 0-8. 0 = empty, 1 or 2 = player.
-#   largeGrid   winner of each small board, row by row (0 = none).
-#   Board and square inputs (x, y) are 1-3.
+# ---- text game state (not game.py's numbering) ----
+# grid[x][y]: 9x9, 0 empty, 1/2 player. largeGrid: board winners. Inputs are 1-3.
 
 grid: tuple[list[int], ...] = (
     ([0]*9),
@@ -29,7 +27,7 @@ grid: tuple[list[int], ...] = (
     ([0]*9),
     ([0]*9))
 largeGrid: list[int] = ([0]*9)
-pastMoveX: int = 0 # board the next player must play in, 0 = anywhere
+pastMoveX: int = 0 # 0 = any board
 pastMoveY: int = 0
 turn: int = 1
 gameDone: bool = False
@@ -58,7 +56,7 @@ def drawGrid() -> None:
 class QuitGame(Exception):
     pass
 
-# Ask until the user types a number from low to high. q quits.
+# Number from low to high; q quits.
 def askNumber(prompt: str, low: int = 1, high: int = 3) -> int:
     while True:
         text: str = input(prompt).strip()
@@ -81,7 +79,7 @@ def isBoardOpen(x: int, y: int) -> bool: #x and y are 1 to 3
                 return True
     return False
 
-# A turn where the player may choose any open board.
+# Turn with free board choice.
 def openMove() -> None:
     while True:
         x1: int = askNumber("x1: ")
@@ -93,7 +91,7 @@ def openMove() -> None:
         print("Invalid location")
     placeMove(x1, y1, x2, y2)
 
-# A turn where the board is fixed by the previous move.
+# Turn with a fixed board.
 def takeMove() -> None:
     while True:
         xInput: int = askNumber("x: ")
@@ -103,7 +101,7 @@ def takeMove() -> None:
         print("Invalid location")
     placeMove(pastMoveX, pastMoveY, xInput, yInput)
 
-# Play square (xInput, yInput) of board (x, y), then pass the turn.
+# Play, then pass the turn.
 def placeMove(x: int, y: int, xInput: int, yInput: int) -> None:
     global pastMoveX
     global pastMoveY
@@ -128,13 +126,13 @@ def hasLine(cells: list[int], player: int) -> bool: #cells is a list of 9, row b
     return any(all(cells[i] == player for i in line) for line in lines)
 
 def canWin(player: int) -> bool:
-    # True if this player could still get three boards in a row.
+    # Can they still get three boards?
     possible: list[int] = list(largeGrid)
     for y in range(1,4):
         for x in range(1,4):
             if isBoardOpen(x, y):
                 cells: list[int] = [grid[(x-1)*3+miniX][(y-1)*3+miniY] for miniY in range(3) for miniX in range(3)]
-                # count empty squares as theirs: is there a line without the opponent?
+                # any line free of the opponent?
                 if hasLine([player if cell == 0 else cell for cell in cells], player):
                     possible[x-1+(y-1)*3] = player
     return hasLine(possible, player)
@@ -156,7 +154,7 @@ def checkSmallWin(x: int,y: int,turn: int) -> None:
     if hasLine(cells, turn):
         confirmSmallWin(x,y,turn)
 
-# Record the board's winner and fill all its squares with their mark.
+# Record winner and fill the board.
 def confirmSmallWin(x: int,y: int,turn: int) -> None:
     largeGrid[x-1+(y-1)*3] = turn
     for miniY in range(0,3):
@@ -173,10 +171,9 @@ def countEmptySpaces() -> int:
     return count
 
 def askForBoardState() -> None:
-    # Lets the user type in a position square by square.
+    # Type in a position.
     global turn, pastMoveX, pastMoveY
-    #takes from 9 to 81 inputs to complete, need a better solution
-    #players are 1 (moves first) and 2, 0 means nobody
+    # 9-81 inputs; needs improving. Players 1 (first) and 2.
     for y in range(1,4):
         for x in range(1,4):
             winner: int = askNumber(f"Which player won board x{x} y{y}? (0-2): ", 0, 2)
@@ -190,10 +187,10 @@ def askForBoardState() -> None:
                 if largeGrid[x-1+(y-1)*3] == 0:
                     checkSmallWin(x, y, player)
     turn = askNumber("Whose turn is it? (1-2): ", 1, 2)
-    #if the chosen board is finished, or 0 is entered, the player can move anywhere
+    # finished board or 0: free choice
     pastMoveX = askNumber("x of the board to play in (0 for any): ", 0, 3)
     pastMoveY = askNumber("y of the board to play in (0 for any): ", 0, 3)
-    #look for a winner before a draw, or a full board hides player 2's win
+    # winner before draw
     for player in (1,2):
         if hasLine(largeGrid, player):
             checkgameDone(player)
@@ -202,8 +199,8 @@ def askForBoardState() -> None:
         checkgameDone(1)
 
 
-# ---- A separate, ordinary 3x3 tic-tac-toe game (--3x3) ----
-# standardGrid[x][y]: x = column, y = row. Functions taking x, y expect 1-3.
+# ---- 3x3 game (--3x3) ----
+# standardGrid[x][y]; functions take 1-3.
 
 firstMove: bool = True
 filledXY: list[int] = [-1,-1]
@@ -235,8 +232,7 @@ def drawStandard() -> None:
             else:
                 print("|", end="")
 
-# Would a mark by pTurn at (x, y) complete a line? Only the other two squares
-# of each line are checked. If so, or if the board is full, the game ends.
+# End the game if this move wins or fills the board.
 def checkWin(pTurn: int, x: int, y: int) -> None:
     global standardDone
     if y == 1 and standardGrid[x-1][1] == pTurn and standardGrid[x-1][2] == pTurn:
@@ -307,8 +303,7 @@ def playStandardTTT() -> None:
         makeMove()
     return
 
-# Run after the turn passes. Ends the game early if the next player has a
-# winning square, or fills in the last empty square for them.
+# After passing the turn: end early on a sure win, or fill the last square.
 def isGameWinnable() -> None: 
     global filledXY
     global pTurn
@@ -348,16 +343,16 @@ def fillStandardGrid() -> None:
 def showMoves() -> None:
     for x in range(0,currentMove):
         print("Move ",(x+1),": (",playedX[x],", ",playedY[x],")", sep="")
-    if filledXY[0] != -1: #only if the last space was filled automatically
+    if filledXY[0] != -1: # only after auto-fill
         print("Move ", (currentMove+1),": (",(filledXY[0] + 1),", ",(filledXY[1] + 1),")", sep="")
     return
 
 
-# ---- Playing against the computer, and starting the program ----
+# ---- vs computer, and startup ----
 
 
 def current_game():
-    # The position in py, as the Game the computer player reads.
+    # Text state as a Game.
     from game import FULL, WINS, Game
     game = Game()
     for b in range(9):
@@ -394,7 +389,7 @@ def computer_turn(depth: int | None) -> None:
 
 
 def options() -> tuple[tuple[int, ...], int | None]:
-    # The players the computer controls (1 moves first) and how far it looks.
+    # AI players (1 first) and depth.
     import argparse
     parser = argparse.ArgumentParser(description="Play Ultimate Tic-Tac-Toe in the terminal.")
     parser.add_argument("--ai", choices=("x", "o", "both"), type=str.lower, help="what the computer plays")
@@ -406,7 +401,7 @@ def options() -> tuple[tuple[int, ...], int | None]:
     return {None: (), "x": (first,), "o": (second,), "both": (1, 2)}[args.ai], args.depth
 
 def main() -> None:
-    if "--solve" in sys.argv:  # solve-only mode, nothing is played
+    if "--solve" in sys.argv:  # solve only
         import solve_position
         solve_position.main()
         return

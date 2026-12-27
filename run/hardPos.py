@@ -1,39 +1,28 @@
-# Looks for the hardest position to solve with a given number of open squares.
+# Finds the hardest position to solve for a number of open squares.
 #
-#     python hardPos.py 30                 press Q (or Ctrl+C) to stop and see the best
-#                                                            press N to go on to the next number. The
-#                                                            positions being solved are finished first;
-#                                                            press N again to skip them
-#     python hardPos.py 30 --cores 4       use 4 CPU cores
+#     python hardPos.py 30                 Q/Ctrl+C: stop. N: next number (N again: don't wait)
+#     python hardPos.py 30 --cores 4
 #     python hardPos.py 30 --time 600     stop after 10 minutes
-#     python hardPos.py 30 --tries 1000   stop after solving 1000 positions
-#     python hardPos.py 30 --start CODE   carry on from an earlier record
-#     python hardPos.py --add CODE        check a position of your own, and save
-#                                                            it if it is one of the two hardest
-#     python hardPos.py 30 --no-shorten   leave new record codes as found (they are
-#                                                            shortened otherwise)
+#     python hardPos.py 30 --tries 1000   stop after 1000 positions
+#     python hardPos.py 30 --start CODE   build on a record
+#     python hardPos.py --add CODE        save your position if it's in the top two
+#     python hardPos.py 30 --no-shorten   don't shorten new record codes
 #
-# Several numbers: it works through them in the order written, giving each one the
-# --time and/or --tries, then starts over, until you press Q.
+# Several numbers cycle in order, each given --time and/or --tries, until Q:
 #     python hardPos.py 2-81 --time 60
 #     python hardPos.py 40-30 --tries 500
-#     python hardPos.py 36,38,20-25 --time 600 --tries 1000   whichever comes first
-#     python hardPos.py 9-45 --time 600 --split 3   three numbers at once, sharing the cores
-#     python hardPos.py                  carry on where you stopped
-# The place is saved in progress.txt. Running the same list again also
-# carries on; add --restart to go back to the beginning. A different list starts
-# at its beginning and replaces the saved place.
+#     python hardPos.py 36,38,20-25 --time 600 --tries 1000   first limit wins
+#     python hardPos.py 9-45 --time 600 --split 3   three at once
+#     python hardPos.py                  resume
+#     python hardPos.py --progress       totals
 #
-# Hardness is the score: how long the position takes to solve, worked out by
-# counting the solver's work instead of timing it, so luck and the computer make
-# no difference. Most new
-# positions are made by changing the last few moves of a hard one.
-# It also learns what hard positions look like, and solves the likeliest ones first.
-# The record for each number of open squares is saved in hardest_pos_records.txt,
-# and the next search for that number carries on from it (--start overrides this).
-# The second hardest is saved in hardest_pos_second_records.txt.
-# It stops by itself once it can't find any new positions, which only happens when
-# there are very few of them (nearly all squares open).
+# No position is solved twice: totals and best positions are in progress.txt, solved ones in
+# data/searched. A list resumes where it stopped (--restart: from the beginning).
+#
+# Score = solve time estimated from work counts, so luck and hardware don't matter.
+# New positions mostly vary hard ones, likeliest first (learned).
+# Records: records.txt (searches build on them), runners-up: second_records.txt.
+# Stops when no new positions remain.
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
@@ -58,16 +47,46 @@ from game import Game, Move, WINS, FULL
 from build_solver import CORE, DATA, ROOT, TEXT
 
 PROGRESS: str = os.path.join(TEXT, "progress.txt")
-NEEDS_TIME: int = 40        # above this many open squares a position may never finish
-KEEP: int = 10              # how many of the hardest positions to build on
-FRESH: float = 0.25         # share of positions made from a new random game
-GIVE_UP: int = 100_000      # stop after this many tries in a row find nothing new
+NEEDS_TIME: int = 40        # above this may never finish
+KEEP: int = 10              # best kept to build on
+FRESH: float = 0.25         # share from new random games
+GIVE_UP: int = 100_000      # give up after this many repeats
 QUEUE: int = 4               # positions waiting per core
-SAMPLE: int = 16             # candidates compared to choose the next one to solve
-EXPLORE: float = 0.2         # share chosen blindly, so the guesses don't narrow too far
-LEARN_FIRST: int = 40        # results needed before the guesses are used
-RECORDS: str = os.path.join(TEXT, "hardest_pos_records.txt")
-SECOND: str = os.path.join(os.path.dirname(RECORDS), "hardest_pos_second_records.txt")
+SAMPLE: int = 16             # candidates per choice
+EXPLORE: float = 0.2         # share picked blindly
+LEARN_FIRST: int = 40        # results before guessing
+RECORDS: str = os.path.join(TEXT, "records.txt")
+SECOND: str = os.path.join(os.path.dirname(RECORDS), "second_records.txt")
+
+
+SEARCHED: str = os.path.join(DATA, "searched")    # solved files per open count
+
+
+def position_id(key: tuple[int, ...]) -> bytes:
+    # 8-byte id, stable across runs.
+    return hashlib.blake2b(repr(key).encode(), digest_size=8).digest()
+
+
+def searched_file(empties: int) -> str:
+    return os.path.join(SEARCHED, f"{empties}.bin")
+
+
+def load_searched(empties: int) -> set[bytes]:
+    try:
+        with open(searched_file(empties), "rb") as file:
+            data: bytes = file.read()
+    except FileNotFoundError:
+        return set()
+    return {data[i:i + 8] for i in range(0, len(data) - len(data) % 8, 8)}
+
+
+def add_searched(empties: int, key: tuple[int, ...]) -> None:
+    os.makedirs(SEARCHED, exist_ok=True)
+    with open(searched_file(empties), "ab") as file:
+        cut: int = file.tell() % 8      # partial write
+        if cut:
+            file.truncate(file.tell() - cut)
+        file.write(position_id(key))
 
 
 def replay(moves: list[Move]) -> Game:
@@ -78,7 +97,7 @@ def replay(moves: list[Move]) -> Game:
 
 
 def candidate(rng: random.Random, empties: int, parents: list[list[Move]]) -> tuple[list[Move], Game] | None:
-    # Moves and position with exactly `empties` open squares, or None if this try missed.
+    # (moves, game) with `empties` open, or None.
     moves: list[Move] = []
     if parents and rng.random() > FRESH:
         parent: list[Move] = rng.choice(parents)
@@ -87,32 +106,32 @@ def candidate(rng: random.Random, empties: int, parents: list[list[Move]]) -> tu
     x: list[int]
     o: list[int]
     x, o = game.marks
-    free: tuple[tuple[int, ...], ...] = sg.BITS      # free[mask] lists the bits set in mask
+    free: tuple[tuple[int, ...], ...] = sg.BITS      # free[mask]: set bits
     left: int = sg.playable_empties(game)
     while left > empties and not game.over:
         move: Move
         target: int | None = game.target
-        if target is None:      # any empty square on any open board
+        if target is None:      # free choice
             move = rng.choice([(b, c) for b in free[511 & ~game.closed] for c in free[511 & ~(x[b] | o[b])]])
-        else:                   # only one board, so there is no list to build
+        else:                   # one board: no list needed
             cells: tuple[int, ...] = free[511 & ~(x[target] | o[target])]
             move = target, cells[int(rng.random() * len(cells))]
         game.play(*move)
         moves.append(move)
         board: int = move[0]
         left -= 1
-        if game.closed >> board & 1:    # the rest of that board is no longer playable
+        if game.closed >> board & 1:    # closed board's squares
             left -= len(free[511 & ~(x[board] | o[board])])
-    # closing a board removes several squares at once, which can skip past the number
+    # closing a board can skip past the target
     if game.over or left != empties:
         return None
     return moves, game
 
 
 def features(game: Game) -> list[float]:
-    # Simple facts about a position that may hint at how hard it is.
+    # Features hinting at hardness.
     open_boards: list[int] = [b for b in range(9) if not game.closed >> b & 1]
-    live: list[int] = [0, 0]        # open boards each player can still win
+    live: list[int] = [0, 0]        # boards each can still win
     threats: list[int] = [0, 0]     # squares that would win a board
     for b in open_boards:
         for p in (0, 1):
@@ -126,8 +145,7 @@ def features(game: Game) -> list[float]:
 
 
 class Model:
-    # Learns to guess the log of the score from the features, by
-    # least squares over every result so far.
+    # Least squares guess of log score.
     def __init__(self) -> None:
         size: int = len(features(Game()))
         self.xx: list[list[float]] = [[float(i == j) for j in range(size)] for i in range(size)]
@@ -146,7 +164,7 @@ class Model:
             self.fit()
 
     def fit(self) -> None:
-        # Gaussian elimination. The 1s added on the diagonal keep it solvable.
+        # Gaussian elimination; diagonal 1s keep it solvable.
         rows: list[list[float]] = [row + [value] for row, value in zip(self.xx, self.xy)]
         for i, pivot in enumerate(rows):
             for other in rows:
@@ -160,8 +178,7 @@ class Model:
 
 
 def repeat_key(game: Game) -> tuple[int, ...]:
-    # The same for a position and all its rotated and mirrored copies. As for the
-    # solver, only the winner matters on a closed board.
+    # Same for mirrors; closed boards count only the winner.
     keys: list[tuple[int, ...]] = []
     for perm, image in zip(sg.SYMMETRIES, sg.IMAGES):
         boards: list[int] = [0] * 9
@@ -175,13 +192,12 @@ def repeat_key(game: Game) -> tuple[int, ...]:
 
 
 def choose(rng: random.Random, empties: int, parents: list[list[Move]], model: Model,
-           seen: set[tuple[int, ...]]) -> tuple[tuple[list[Move], tuple[int, ...]] | None, int]:
-    # The most promising of several new candidates as (moves, repeat key), and how
-    # many tries gave nothing new. The C library does the slow part when it is built.
+           seen: set[bytes]) -> tuple[tuple[list[Move], tuple[int, ...]] | None, int]:
+    # Best of several candidates: ((moves, key), wasted tries).
     blind: bool = model.count < LEARN_FIRST or rng.random() < EXPLORE
     tries: int = 1 if blind else SAMPLE
     if sg.fast_candidates:
-        new = [c for c in sg.fast_candidates(rng, empties, parents, FRESH, tries) if c[1] not in seen]
+        new = [c for c in sg.fast_candidates(rng, empties, parents, FRESH, tries) if position_id(c[1]) not in seen]
         if not new:
             return None, tries
         moves, key, _ = max(new, key=lambda option: model.guess(option[2]))
@@ -191,7 +207,7 @@ def choose(rng: random.Random, empties: int, parents: list[list[Move]], model: M
         found: tuple[list[Move], Game] | None = candidate(rng, empties, parents)
         if found is not None:
             key = repeat_key(found[1])
-            if key not in seen:
+            if position_id(key) not in seen:
                 options.append((found[0], key, found[1]))
     if not options:
         return None, tries
@@ -200,7 +216,7 @@ def choose(rng: random.Random, empties: int, parents: list[list[Move]], model: M
 
 
 def moves_of(code: str) -> list[Move]:
-    # The moves written by a digit code, as solve mode reads it.
+    # Moves of a digit code.
     game: Game = from_moves(code)
     moves: list[Move] = []
     while game.history:
@@ -211,21 +227,17 @@ def moves_of(code: str) -> list[Move]:
     return moves[::-1]
 
 
-# Progress of the position each worker is solving, shared with the main program.
-# Three numbers per worker: when it started (0 = idle), share done and
-# which question it is on (1 = can it win, 2 = can it draw).
+# Per worker: start time (0 idle), share done, question (1 win, 2 draw).
 progress: MutableSequence[float] = []      # empty outside a worker
-slot: int = 0               # this worker's first number in `progress`
-winding: ctypes.c_byte = ctypes.c_byte(0)     # 1 = don't start the positions still queued
+slot: int = 0               # worker's slot
+winding: ctypes.c_byte = ctypes.c_byte(0)     # 1 = skip queued
 reported: float = 0.0       # when this worker last reported
 plain_check_in: Callable[[], None] = sg.check_in
 
 
 def share_done() -> tuple[float, int]:
-    # How far the search is through its tree, read from the moves each level of
-    # search() is on: finished moves at the top, then within the current move,
-    # and so on down. Also which of the two questions is being searched.
-    if sg.fast_progress:        # the C search keeps track of this itself
+    # Progress from each search() level, and which question.
+    if sg.fast_progress:        # C tracks this itself
         return sg.fast_progress()
     frames = []
     frame = sys._getframe()
@@ -246,7 +258,7 @@ def share_done() -> tuple[float, int]:
 
 
 def report_check_in() -> None:
-    # Stands in for the solver's check_in() in a worker, to report now and then.
+    # Worker's check_in(), to report progress.
     global reported
     plain_check_in()
     now: float = time.monotonic()
@@ -267,7 +279,7 @@ def start_worker(shared, counter, flag) -> None:
 
 
 def core_bars(shared, empties: int) -> list[str]:
-    # One line per core. A bar appears once its position has taken over 1 s.
+    # A line per core; bar after 1 s.
     lines: list[str] = []
     for i in range(0, len(shared), 3):
         began, done, question = shared[i:i + 3]
@@ -284,28 +296,23 @@ def core_bars(shared, empties: int) -> list[str]:
     return lines
 
 
-# ---- the score ----
-# score = the estimated solve time, in microseconds on a standard computer.
-# It is built from counts of the solver's work, which are exactly the same on every
-# run and every computer. Positions differ in how long each step takes, so each
-# kind of work has its own weight (fitted to timings; this predicts solve time
-# about twice as well as counting positions).
-# The counts are then scaled by the speed of this version of the code, measured
-# ONCE and saved in SPEED. Keep that file with the code, so that other computers
-# use the same figure. Lower scores for a position mean better code.
-EXPANDED_NS: float = 124.0      # a position whose moves had to be listed
-PROBE_NS: float = 289.0         # a table look-up made ahead of searching
-POSITION_NS: float = 161.0      # per position, when the counts above are missing
-SPEED: str = os.path.join(TEXT, "hardest_pos_speed.txt")
-STANDARD_SECONDS: float = 0.05     # reference_loop() on the standard computer
+# ---- score ----
+# Estimated microseconds on a standard computer, from exact work counts, weighted per kind of
+# work (predicts time about 2x better than positions). Scaled by code speed, measured once and
+# saved in SPEED: keep it with the code. Lower score for a position = better code.
+EXPANDED_NS: float = 124.0      # moves listed
+PROBE_NS: float = 289.0         # lookahead probe
+POSITION_NS: float = 161.0      # if counts are missing
+SPEED: str = os.path.join(TEXT, "speed.txt")
+STANDARD_SECONDS: float = 0.05     # on a standard computer
 _factor: float = 0.0
 
 
 def work() -> float:
-    # Seconds of standard work since the counts were last zeroed.
+    # Standard seconds of work since reset.
     if sg.expanded:
         return (EXPANDED_NS * sg.expanded + PROBE_NS * sg.probes) * 1e-9
-    return POSITION_NS * sg.nodes * 1e-9    # Python solver, or a C build that is out of date
+    return POSITION_NS * sg.nodes * 1e-9    # Python or old C build
 
 
 def reset_work() -> None:
@@ -318,7 +325,7 @@ def code_version() -> str:
     names: list[str] = [os.path.join(CORE, "solver.py")]
     if sg.shared:
         names += [os.path.join(CORE, "uttt.c"), os.path.join(ROOT, "run", "build_solver.py"),
-                  os.path.join(DATA, "weights.bin")]    # not the built file, which differs between computers
+                  os.path.join(DATA, "weights.bin")]    # built files differ per computer
     for path in names:
         if os.path.exists(path):
             with open(path, "rb") as file:
@@ -327,7 +334,7 @@ def code_version() -> str:
 
 
 def reference_loop() -> None:
-    # Fixed work that never changes, to allow for how fast this computer is.
+    # Fixed benchmark of this computer.
     x: int = 1
     cells: list[int] = [0] * 65536
     for _ in range(300_000):
@@ -336,8 +343,7 @@ def reference_loop() -> None:
 
 
 def measure_speed() -> float:
-    # How long this code really takes compared with what work() predicts, allowing
-    # for the speed of this computer.
+    # Actual vs predicted time, adjusted for this computer.
     print("Measuring the speed of this version of the solver (done once)...", flush=True)
     rng: random.Random = random.Random(1)
     wanted: list[int] = [34] * 8 + [37] * 3 if sg.shared else [28] * 8
@@ -351,7 +357,7 @@ def measure_speed() -> float:
             games.append(game)
     solver: float = float("inf")
     standard: float = float("inf")
-    # the fastest of several rounds, as anything slower was interrupted by something
+    # fastest of several: least noise
     for _ in range(9):
         start: float = time.perf_counter()
         reference_loop()
@@ -386,8 +392,8 @@ def factor() -> float:
 
 
 def measure(moves: list[Move]) -> tuple[list[Move], float, int]:
-    rate: float = factor()      # before solving, as measuring uses the solver
-    # Runs in a worker. Solve one position and report its time and score.
+    rate: float = factor()      # before solving: it uses the solver
+    # Worker: solve, give time and score.
     sg.table.clear()
     reset_work()
     if progress:
@@ -402,16 +408,15 @@ def measure(moves: list[Move]) -> tuple[list[Move], float, int]:
 
 
 def solve_queued(moves: list[Move]) -> tuple[list[Move], float, int] | None:
-    # Runs in a worker. None if the search is finishing up, so nothing new starts.
+    # Worker: None if winding down.
     return None if winding.value else measure(moves)
 
 
 def load_records(path: str = RECORDS) -> dict[int, list[str]]:
-    # The saved rows of a records file, by number of open squares, each as
-    # [open, seconds, code] or [open, seconds, code, score].
+    # open -> [open, seconds, code, (score)].
     records: dict[int, list[str]] = {}
     if os.path.exists(path):
-        score_first: bool = False       # older files put the code before the score
+        score_first: bool = False       # old column order
         used: float = 1.0               # their speed
         counted: bool = True            # older scores counted positions
         with open(path) as file:
@@ -420,7 +425,7 @@ def load_records(path: str = RECORDS) -> dict[int, list[str]]:
                 if "code" in parts:
                     score_first = parts[-1] == "code"
                 for name, value in zip(parts, parts[1:]):
-                    if name in ("speed", "work") and value != "code":   # the header ("work" in older files)
+                    if name in ("speed", "work") and value != "code":   # header
                         used, counted = float(value), False
                     elif name == "score" and value != "code":   # the older score, from positions
                         used, counted = float(value), True
@@ -431,9 +436,9 @@ def load_records(path: str = RECORDS) -> dict[int, list[str]]:
                     parts = [number, seconds, code]
                     if score != "-":
                         parts.append(score.replace(",", ""))
-                if len(parts) == 4:     # restate the score at this code's speed
+                if len(parts) == 4:     # rescale to this code's speed
                     stored: float = float(parts[3].replace(",", ""))
-                    if counted:     # roughly, until retest_records.py measures it properly
+                    if counted:     # rough until retested
                         stored *= POSITION_NS / 1000
                     parts[3] = str(max(1, round(stored * factor() / used)))
                 records[int(parts[0])] = parts
@@ -441,7 +446,7 @@ def load_records(path: str = RECORDS) -> dict[int, list[str]]:
 
 
 def timing(seconds: float) -> str:
-    # Five digits, so the records line up: 0.0040, 3.0300, 93.700, 393.12.
+    # Five digits: 0.0040, 93.700, 393.12.
     for places in (4, 3, 2, 1, 0):
         text: str = f"{seconds:.{places}f}"
         if len(text.replace(".", "")) <= 5:
@@ -450,15 +455,13 @@ def timing(seconds: float) -> str:
 
 
 def save_record(empties: int, seconds: float, code: str, score: int) -> bool:
-    # Returns True if this is now the record.
-    # Keep the two hardest positions for each number of open squares: the highest
-    # score in RECORDS and the next in SECOND. A beaten record moves down to SECOND.
+    # True if new record. RECORDS keeps the best, SECOND the runner-up.
     records: dict[int, list[str]] = load_records()
     row: list[str] = [str(empties), timing(seconds), code, str(score)]
     old: list[str] | None = records.get(empties)
     if old and repeat_key(replay(moves_of(old[2]))) == repeat_key(replay(moves_of(code))):
         if len(old) > 3 and int(old[3]) >= score:
-            return False        # the record again, so there is nothing to move down
+            return False        # same record: nothing moves
         old = None
     if not old or len(old) < 4 or score > int(old[3]):
         records[empties] = row
@@ -478,10 +481,9 @@ def save_record(empties: int, seconds: float, code: str, score: int) -> bool:
 
 
 def write_records(records: dict[int, list[str]], path: str = RECORDS) -> None:
-    # Columns are lined up, with the code last because its length varies.
-    with open(path + ".tmp", "w") as file:       # then swap, so a crash loses nothing
-        # score_us: estimated solve time in microseconds on a standard computer.
-        # "speed" is this computer's factor, used to convert another computer's file.
+    # Aligned columns, code last.
+    with open(path + ".tmp", "w") as file:       # atomic swap
+        # speed converts other computers' files
         file.write(f"{'open':>4}  {'seconds':>9}  {'score_us':>13}  speed {factor()}  code\n")
         for number in sorted(records):
             row: list[str] = records[number]
@@ -490,11 +492,11 @@ def write_records(records: dict[int, list[str]], path: str = RECORDS) -> None:
     os.replace(path + ".tmp", path)
 
 
-next_wanted: bool = False    # N was pressed: move on to the next number
+next_wanted: bool = False    # N pressed
 
 
 def stops(key: str) -> bool:
-    # Handle one key press. True if it is Q.
+    # True if Q.
     global next_wanted
     if key.lower() == "n":
         next_wanted = True
@@ -503,8 +505,8 @@ def stops(key: str) -> bool:
 
 @contextmanager
 def keyboard() -> Iterator[Callable[[], bool]]:
-    # Gives a function that says whether Q has been pressed, without waiting.
-    if not sys.stdin.isatty():      # no keyboard to read: Ctrl+C still works
+    # Non-blocking "was Q pressed?"
+    if not sys.stdin.isatty():      # no keyboard: Ctrl+C only
         yield lambda: False
     elif os.name == "nt":
         import msvcrt
@@ -529,7 +531,7 @@ def keyboard() -> Iterator[Callable[[], bool]]:
 
         old = termios.tcgetattr(sys.stdin)
         try:
-            tty.setcbreak(sys.stdin.fileno())   # keys arrive without pressing Enter
+            tty.setcbreak(sys.stdin.fileno())   # no Enter needed
             yield pressed
         finally:
             termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old)
@@ -541,9 +543,7 @@ def describe(seconds: float, score: int | None = None) -> str:
 
 
 def eta(tried: int, tries: int, finished: list[float], cores: int, time_left: float) -> str:
-    # Time left to reach --tries. Positions get harder as the search goes on, so
-    # this uses only the latest quarter of the solve times, raised by half.
-    # --time may end it sooner.
+    # ETA to --tries from the latest quarter of times, +50%.
     if tried < LEARN_FIRST:
         return "ETA ..."
     recent: list[float] = finished[-max(20, len(finished) // 4):]
@@ -552,21 +552,19 @@ def eta(tried: int, tries: int, finished: list[float], cores: int, time_left: fl
     return f"ETA {left // 3600}:{left // 60 % 60:02}:{left % 60:02}"
 
 
-drawn: list[str] = []       # the lines now at the bottom of the screen
+drawn: list[str] = []       # lines now on screen
 
 
 def show(lines: list[str], above: str = "") -> None:
-    # Redraw the block of lines at the bottom in place; an empty list erases it.
-    # `above` is printed for good, just above the block. It all goes out in one
-    # write that draws over the old text, so the screen doesn't flash.
+    # Redraw the bottom block without flashing; `above` stays.
     global drawn
-    if not sys.stdout.isatty():     # output going to a file: only what stays
+    if not sys.stdout.isatty():     # to a file: only `above`
         if above:
             print(above, flush=True)
         return
     size: os.terminal_size = shutil.get_terminal_size()
     width: int = size.columns - 1       # a full line would wrap
-    lines = lines[-max(1, size.lines - 1):]     # can't redraw what has scrolled away
+    lines = lines[-max(1, size.lines - 1):]     # scrolled lines can't redraw
     up: str = f"\x1b[{len(drawn) - 1}F" if len(drawn) > 1 else "\r"
     kept: str = above + "\x1b[K\n" if above else ""
     block: str = "\n".join(line[:width] + "\x1b[K" for line in lines)
@@ -575,13 +573,12 @@ def show(lines: list[str], above: str = "") -> None:
 
 
 def announce(message: str) -> None:
-    # Print a line without erasing the progress lines under it.
+    # Print above the progress lines.
     show(drawn, message)
 
 
 def add_code(code: str, shorten_it: bool) -> None:
-    # Solve a position given by hand, and save it if it ranks first or second for
-    # its number of open squares. Raises ValueError if the code can't be used.
+    # Solve a given code; save if top two. ValueError if unusable.
     code = "".join(code.split())
     moves: list[Move] = moves_of(code)
     game: Game = replay(moves)
@@ -610,14 +607,13 @@ def add_code(code: str, shorten_it: bool) -> None:
 
 
 class Shortener:
-    # Shortens the codes of new records, one at a time, in a process of its own so
-    # the search carries on.
+    # Shortens new record codes in its own process.
     def __init__(self) -> None:
         self.on: bool = True        # --no-shorten turns it off
         self.pool = None
         self.job: AsyncResult | None = None
-        self.current: tuple[int, str] = (0, "")     # open squares and code being shortened
-        self.waiting: dict[int, str] = {}           # only the newest code for each number
+        self.current: tuple[int, str] = (0, "")     # current
+        self.waiting: dict[int, str] = {}           # newest per number
 
     def add(self, empties: int, code: str) -> None:
         if self.on:
@@ -629,20 +625,20 @@ class Shortener:
             self.job = None
             empties, code = self.current
             records: dict[int, list[str]] = load_records()
-            # unless a harder position has taken its place meanwhile
+            # unless beaten meanwhile
             if len(shorter) < len(code) and empties in records and records[empties][2] == code:
                 records[empties][2] = shorter
                 write_records(records)
                 announce(f"{empties} open: record shortened from {len(code)} to {len(shorter)} characters  {shorter}")
         if not self.job and self.waiting:
-            from retest_records import try_shorten     # imported here, as retest_records.py imports this file
+            from retest_records import try_shorten     # avoids a circular import
             if self.pool is None:
                 self.pool = multiprocessing.Pool(1, signal.signal, (signal.SIGINT, signal.SIG_IGN))
             self.current = self.waiting.popitem()
             self.job = self.pool.apply_async(try_shorten, ((self.current[1], 60.0),))
 
     def finish(self) -> None:
-        # Wait for what is left, then close. Ctrl+C gives up.
+        # Finish and close; Ctrl+C skips.
         try:
             if self.job or self.waiting:
                 print("Shortening the new records (Ctrl+C to skip)...", flush=True)
@@ -661,7 +657,7 @@ shortener: Shortener = Shortener()
 
 
 def start_from(empties: int, code: str) -> list[Move]:
-    # The moves of a code to build on. Raises ValueError if it doesn't suit.
+    # Moves to build on; ValueError if unsuitable.
     start: list[Move] = moves_of(code)
     record: Game = replay(start)
     if record.over or sg.playable_empties(record) != empties:
@@ -670,32 +666,42 @@ def start_from(empties: int, code: str) -> list[Move]:
 
 
 class Search:
-    # The search for the hardest position with one number of open squares, on its
-    # own cores. step() is called over and over until it returns True.
+    # Search one open count; step() until True.
     def __init__(self, empties: int, cores: int, time_limit: float | None, tries: int | None,
                  start: list[Move], given: bool, brief: bool,
                  earlier: tuple[int, float] = (0, 0.0)) -> None:
-        # `given` means `start` came from --start. `earlier` is the positions tried
-        # and seconds spent on this number before stopping last time.
+        # given: start came from --start. earlier: (tried, seconds) before.
         self.empties, self.cores, self.start, self.brief = empties, cores, start, brief
         self.earlier = earlier
         self.tries: int | None = None if tries is None else tries - earlier[0]
         self.rng: random.Random = random.Random()
-        self.best: list[tuple[float, list[Move], int]] = []    # seconds, moves, score; hardest first
-        self.seen: set[tuple[int, ...]] = set()
+        self.best: list[tuple[float, list[Move], int]] = []    # (seconds, moves, score), best first
+        self.seen: set[bytes] = load_searched(empties)    # solved in earlier runs
         self.model: Model = Model()
         self.jobs: list[AsyncResult] = []
         self.tried: int = 0
         self.skipped: bool = False       # N was pressed
         self.misses: int = 0             # tries since the last new position
-        self.finished: list[float] = []  # seconds each solved position took, in order
+        self.finished: list[float] = []  # solve times
         saved: list[str] | None = load_records().get(empties)
         given = given or bool(saved) and len(saved) < 4 and bool(start)   # no score: solve it again
-        if not given and saved:    # already solved: it is the one to beat
+        if not given and saved:    # record to beat
             self.best.append((float(saved[1]), start, int(saved[3])))
-            self.seen.add(repeat_key(replay(start)))
+            self.seen.add(position_id(repeat_key(replay(start))))
             if not brief:
                 print(f"Record to beat: {describe(self.best[0][0], self.best[0][2])}  {saved[2]}")
+        done: dict = load_counts().get(str(empties), {})
+        self.done_before: tuple[int, float] = (done.get("tried", 0), done.get("seconds", 0.0))
+        if not brief and self.done_before[0]:
+            print(f"Carrying on: {self.done_before[0]:,} positions solved before, "
+                  f"in {self.done_before[1]:,.0f} s. They are not solved again.")
+        for code, seconds, score in done.get("best", []):     # to build on
+            moves: list[Move] = moves_of(code)
+            if all(entry[1] != moves for entry in self.best):
+                self.best.append((seconds, moves, score))
+        self.best.sort(key=lambda entry: entry[2], reverse=True)
+        self.saved_tried: int = 0
+        self.saved_at: float = time.monotonic()
         self.shared = multiprocessing.Array("d", cores * 3, lock=False)
         self.winding = multiprocessing.Value("b", 0, lock=False)
         self.pool = multiprocessing.Pool(cores, start_worker,
@@ -703,17 +709,17 @@ class Search:
         self.began: float = time.monotonic()
         self.end: float = float("inf") if time_limit is None else self.began + time_limit - earlier[1]
         self.time_limit: float | None = time_limit
-        if given:  # solve this one first, so it can be built on
-            self.seen.add(repeat_key(replay(start)))
+        if given:  # solve first, to build on
+            self.seen.add(position_id(repeat_key(replay(start))))
             self.jobs.append(self.pool.apply_async(solve_queued, (start,)))
 
     def totals(self) -> tuple[int, float]:
-        # Positions tried and seconds spent on this number, over all runs.
+        # (tried, seconds) over all runs.
         return (self.earlier[0] + self.tried,
                 round(self.earlier[1] + time.monotonic() - self.began, 1))
 
     def wind_down(self) -> None:
-        # Start nothing new, but finish what the cores are solving now.
+        # Finish current solves only.
         self.winding.value = 1
 
     def collect(self) -> None:
@@ -725,7 +731,9 @@ class Search:
             moves, seconds, score = result
             self.tried += 1
             self.finished.append(seconds)
-            self.model.learn(features(replay(moves)), score)
+            game: Game = replay(moves)
+            add_searched(self.empties, repeat_key(game))    # at once, in case of a crash
+            self.model.learn(features(game), score)
             if not self.best or score > self.best[0][2]:
                 announce(f"{self.empties} open: {describe(seconds, score)}  {sg.encode(Game(), moves)}")
             self.best.append((seconds, moves, score))
@@ -736,12 +744,24 @@ class Search:
                 if save_record(self.empties, seconds, code, score):
                     shortener.add(self.empties, code)
 
+    def save(self) -> None:
+        # Add progress since last save.
+        counts: dict = load_counts()
+        done: dict = counts.get(str(self.empties), {})
+        now: float = time.monotonic()
+        counts[str(self.empties)] = {
+            "tried": done.get("tried", 0) + self.tried - self.saved_tried,
+            "seconds": round(done.get("seconds", 0.0) + now - self.saved_at, 1),
+            "best": [[sg.encode(Game(), moves), seconds, score] for seconds, moves, score in self.best]}
+        self.saved_tried, self.saved_at = self.tried, now
+        save_counts(counts)
+
     def fill(self) -> None:
-        # Queue more positions for the cores.
+        # Queue positions.
         parents: list[list[Move]] = [entry[1] for entry in self.best]
         if self.start and self.start not in parents:
             parents.append(self.start)
-        for _ in range(200):        # a few tries at a time, so Q is checked often
+        for _ in range(200):        # few at a time, so Q works
             if len(self.jobs) >= self.cores * QUEUE or (
                     self.tries is not None and self.tried + len(self.jobs) >= self.tries):
                 break
@@ -752,11 +772,11 @@ class Search:
                 self.misses += wasted
                 continue
             self.misses = 0
-            self.seen.add(found[1])
+            self.seen.add(position_id(found[1]))
             self.jobs.append(self.pool.apply_async(solve_queued, (found[0],)))
 
     def step(self) -> bool:
-        # True once this number is finished and nothing is still being solved.
+        # True when done.
         self.collect()
         if (time.monotonic() >= self.end or (self.tries is not None and self.tried >= self.tries)
                 or (self.misses >= GIVE_UP and not self.jobs)):
@@ -781,9 +801,10 @@ class Search:
         return core_bars(self.shared, self.empties) + [f"{self.empties:>2} open: {status}"]
 
     def close(self) -> None:
-        # Ends at once, dropping anything still being solved.
+        # Stop at once.
         self.pool.terminate()
         self.pool.join()
+        self.save()
 
     def report(self) -> None:
         took: float = time.monotonic() - self.began
@@ -804,14 +825,14 @@ class Search:
 
 def run_searches(running: list[Search | None], refill: Callable[[], None],
                  stop_pressed: Callable[[], bool], tick: Callable[[], None]) -> bool:
-    # Run the searches in `running` side by side. refill() may put new ones in the
-    # empty (None) places. Returns True if you asked it to stop.
+    # Run searches side by side; refill() fills None slots. True if stopped.
     global next_wanted
     next_wanted = False
     stopped: bool = False
-    drawn: float = 0.0          # when the bottom lines were last drawn
+    drawn: float = 0.0          # last redraw
+    saved: float = time.monotonic()     # when the totals were last saved
     if os.name == "nt":
-        os.system("")   # lets Windows terminals redraw lines
+        os.system("")   # enables redraw on Windows
     try:
         while True:
             refill()
@@ -821,7 +842,7 @@ def run_searches(running: list[Search | None], refill: Callable[[], None],
             if stop_pressed():
                 stopped = True
                 break
-            if next_wanted:     # finish up and move on; a second N skips the wait
+            if next_wanted:     # second N: don't wait
                 next_wanted = False
                 fresh: list[Search] = [search for search in active if not search.winding.value]
                 for search in fresh:
@@ -832,6 +853,10 @@ def run_searches(running: list[Search | None], refill: Callable[[], None],
                         search.end = 0.0
                         search.jobs.clear()
             tick()
+            if time.monotonic() - saved >= 5:       # in case the window is closed
+                saved = time.monotonic()
+                for search in active:
+                    search.save()
             shortener.step()
             for i, search in enumerate(running):
                 if search and search.step():
@@ -860,7 +885,7 @@ def run_searches(running: list[Search | None], refill: Callable[[], None],
 
 
 def parse_order(text: str) -> list[int]:
-    # "2-81", "40-30" (counting down) or "36,38,20-25", in the order written.
+    # "2-81", "40-30", "36,38,20-25".
     order: list[int] = []
     for part in text.split(","):
         ends: list[int] = [int(end) for end in part.split("-")]
@@ -880,35 +905,61 @@ def load_progress() -> dict | None:
 
 
 def save_progress(state: dict) -> None:
-    with open(PROGRESS + ".tmp", "w") as file:      # then swap, so a crash loses nothing
+    # Keeps the per-number totals.
+    state = {**state, "counts": load_counts()}
+    write_progress(state)
+
+
+def load_counts() -> dict:
+    return (load_progress() or {}).get("counts", {})
+
+
+def save_counts(counts: dict) -> None:
+    write_progress({**(load_progress() or {}), "counts": counts})
+
+
+def write_progress(state: dict) -> None:
+    with open(PROGRESS + ".tmp", "w") as file:      # atomic swap
         json.dump(state, file, indent=1)
     os.replace(PROGRESS + ".tmp", PROGRESS)
 
 
+def show_progress() -> None:
+    counts: dict = load_counts()
+    records: dict[int, list[str]] = load_records()
+    if not counts:
+        print("No searches have been saved yet.")
+        return
+    print("open      solved      hours  record (s)")
+    for number in sorted(counts, key=int):
+        record: list[str] | None = records.get(int(number))
+        print(f"{number:>4}  {counts[number]['tried']:>10,}  {counts[number]['seconds'] / 3600:>9.2f}"
+              f"  {record[1] if record else '-':>10}")
+
+
 def cycle(state: dict, cores: int) -> None:
-    # Work through the numbers in order, over and over, until stopped. With
-    # state["split"] above 1, that many are searched at once.
+    # Cycle through numbers, state["split"] at once.
     order: list[int] = parse_order(state["order"])
     limit: float | None = state["time"]
     tries: int | None = state["tries"]
     split: int = max(1, min(state.get("split", 1), cores, len(set(order))))
-    if "active" not in state:       # a new start, or saved by an older version
+    if "active" not in state:       # new or old-format state
         state["active"] = []
         if state["tried"] or state["spent"]:
             state["active"] = [[state["index"], state["lap"], state["tried"], state["spent"]]]
             state["index"] += 1
             if state["index"] >= len(order):
                 state["index"], state["lap"] = 0, state["lap"] + 1
-    waiting: list[list] = state.pop("active")      # [index, lap, tried, spent] to carry on
+    waiting: list[list] = state.pop("active")      # [index, lap, tried, spent]
     running: list[Search | None] = [None] * split
-    places: list[list] = [[] for _ in range(split)]     # index and lap of each running search
+    places: list[list] = [[] for _ in range(split)]     # [index, lap] of each
     saved_at: float = 0.0
 
     def keep() -> None:
         active = [places[i] + list(search.totals()) for i, search in enumerate(running) if search]
         save_progress({**state, "active": active + waiting})
 
-    def tick() -> None:     # save now and then, in case the window is closed
+    def tick() -> None:     # periodic save
         nonlocal saved_at
         if time.monotonic() - saved_at >= 5:
             saved_at = time.monotonic()
@@ -924,7 +975,7 @@ def cycle(state: dict, cores: int) -> None:
                     index, lap, tried, spent = state["index"], state["lap"], 0, 0.0
                 empties: int = order[index]
                 if any(search and search.empties == empties for search in running):
-                    break       # never the same number twice at once
+                    break       # no duplicate number
                 if waiting:
                     waiting.pop(0)
                 else:
@@ -977,9 +1028,13 @@ def main() -> None:
                         help="search this many numbers at once, sharing the cores (several numbers only)")
     parser.add_argument("--shorten", action=argparse.BooleanOptionalAction,
                         help="shorten the code of each new record (on unless --no-shorten)")
+    parser.add_argument("--progress", action="store_true", help="show what has been searched, and stop")
     parser.add_argument("--restart", action="store_true", help="go back to the start of the list")
     args: argparse.Namespace = parser.parse_args()
-    factor()    # measure now if needed, while no workers are competing for the CPU
+    if args.progress:
+        show_progress()
+        return
+    factor()    # measure before workers load the CPU
     if args.cores < 1:
         parser.error("--cores must be above 0")
     if args.time is not None and args.time <= 0:
@@ -1005,7 +1060,7 @@ def main() -> None:
     text: str
     if args.empties is not None:
         text = args.empties
-    elif saved is not None:
+    elif saved is not None and "order" in saved:
         text = saved["order"]
     else:
         parser.error("there is nothing to carry on; give numbers, e.g. 2-81 --time 60")
@@ -1037,7 +1092,7 @@ def main() -> None:
                 if stopped or not search.skipped or empties == 81:
                     shortener.finish()
                     return
-                empties += 1            # N: carry on with one more open square
+                empties += 1            # N: next open count
                 given, start = False, []
                 record: list[str] | None = load_records().get(empties)
                 if record:
@@ -1049,11 +1104,12 @@ def main() -> None:
 
     if args.start is not None:
         parser.error("--start only works with a single number")
-    resume: bool = saved is not None and saved["order"] == text and not args.restart
+    same: bool = saved is not None and saved.get("order") == text
+    resume: bool = same and not args.restart
     state: dict = {"order": text, "time": None, "tries": None, "index": 0, "lap": 1, "tried": 0, "spent": 0.0}
     if resume and saved is not None:
         state = saved
-    elif args.restart and saved is not None and saved["order"] == text:
+    elif args.restart and saved is not None and same:
         state.update(time=saved["time"], tries=saved["tries"])
     if args.time is not None or args.tries is not None:     # new limits replace the old ones
         state["time"], state["tries"] = args.time, args.tries

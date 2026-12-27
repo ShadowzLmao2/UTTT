@@ -1,12 +1,10 @@
-# Looks a fixed number of moves ahead and rates every move in a position.
+# Rates every move a fixed depth ahead.
 #
-#     python rate_moves.py                  from the start, 10 moves ahead
-#     python rate_moves.py CODE             from a position (the digit code solve mode reads)
-#     python rate_moves.py CODE --depth 8   each player's turn counts as one move
+#     python rate_moves.py                  from the start, 10 ahead
+#     python rate_moves.py CODE
+#     python rate_moves.py CODE --depth 8   in turns
 #
-# A win, loss or draw is only reported when it is certain within that depth.
-# Otherwise the move gets an estimate: above 0 favours the player moving now.
-# Of moves that are rotations or mirrors of each other, only one is listed.
+# Win/loss/draw only when certain; else an estimate (> 0 favours the mover). One per mirror set.
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
@@ -27,12 +25,12 @@ from hardPos import keyboard
 from solver import DEFAULT_CORES
 from build_solver import TEXT
 
-WIN: int = 1_000_000            # a certain win, less 1 for each move it takes
-NEAR: int = WIN - 1000          # anything past this is a certain win or loss
-THINK_SECONDS: float = 0.3      # the AI looks deeper until a depth takes about this long in total
-SOLVE_EMPTIES: int = 30         # with this few squares open, the AI tries to solve exactly
+WIN: int = 1_000_000            # win, minus 1 per move
+NEAR: int = WIN - 1000          # beyond: certain result
+THINK_SECONDS: float = 0.3      # AI deepens until this slow
+SOLVE_EMPTIES: int = 30         # try exact below this
 SOLVE_SECONDS: float = 5        # for at most this long
-VALUE: tuple[int, ...] = (3, 2, 3, 2, 4, 2, 3, 2, 3)    # worth of each board: corner, edge, centre
+VALUE: tuple[int, ...] = (3, 2, 3, 2, 4, 2, 3, 2, 3)    # corner, edge, centre values
 Table = dict[tuple, tuple[int, int, int]]               # (low, high, best move index)
 
 
@@ -42,12 +40,12 @@ def moves_in(game: Game) -> list[Move]:
 
 
 def evaluate(game: Game) -> int:
-    # A guess for the player to move, in hundredths. Not a proof of anything.
+    # Heuristic for the mover, in hundredths.
     totals: list[int] = [0, 0]
     drawn: int = game.closed & ~(game.won[0] | game.won[1])
     for p in (0, 1):
         blocked: int = game.won[1 - p] | drawn
-        for line in LINES:          # lines of boards this player can still complete
+        for line in LINES:          # lines still possible
             if not line & blocked:
                 totals[p] += (5, 60, 300, 0)[(line & game.won[p]).bit_count()]
         for b in sg.BITS[game.won[p]]:
@@ -60,7 +58,7 @@ def evaluate(game: Game) -> int:
 
 
 def search(game: Game, depth: int, alpha: int, beta: int, leaf: Callable[[Game], int], table: Table) -> int:
-    # Alpha-beta for the player to move. `leaf` gives the value where the depth runs out.
+    # Alpha-beta; `leaf` scores at depth 0.
     if game.winner is not None:
         return -WIN             # the player who just moved has won
     if game.closed == FULL:
@@ -81,7 +79,7 @@ def search(game: Game, depth: int, alpha: int, beta: int, leaf: Callable[[Game],
     floor: int = alpha
     for i in order:
         game.play(*moves[i])
-        # widen the window by 1 to allow for the step taken off wins and losses
+        # +1 for the step off wins
         value: int = -search(game, depth - 1, -beta - (beta > NEAR) + (beta < -NEAR),
                              -floor - (floor > NEAR) + (floor < -NEAR), leaf, table)
         game.undo()
@@ -101,11 +99,10 @@ def search(game: Game, depth: int, alpha: int, beta: int, leaf: Callable[[Game],
 
 
 def can_end(game: Game, depth: int) -> bool:
-    # False if no line of `depth` moves could finish the game, so that there is
-    # nothing certain to look for. Both tests only count the fewest marks needed.
+    # False if the game can't end within `depth`.
     drawn: int = game.closed & ~(game.won[0] | game.won[1])
     to_close: int = 0
-    needs: list[list[int]] = [[99] * 9, [99] * 9]     # marks each player still needs on each board
+    needs: list[list[int]] = [[99] * 9, [99] * 9]     # marks needed per board
     for b in range(9):
         for p in (0, 1):
             if game.won[p] >> b & 1:
@@ -128,8 +125,7 @@ def can_end(game: Game, depth: int) -> bool:
 
 
 def value_of(game: Game, depth: int, mover: int, unknown: int, table: Table) -> int:
-    # search() from the whole window, in C when the library is built. An unfinished
-    # line is worth `unknown` to `mover`, or is evaluated when `unknown` is 0.
+    # Full-window search(), C if built. `unknown`: value of unfinished lines (0 = evaluate).
     if sg.fast_lookahead:
         return sg.fast_lookahead(game, depth, mover, unknown)
     leaf: Callable[[Game], int] = evaluate
@@ -139,16 +135,16 @@ def value_of(game: Game, depth: int, mover: int, unknown: int, table: Table) -> 
 
 
 def rate(game: Game, move: Move, depth: int, tables: list[Table]) -> tuple[tuple[int, int], str]:
-    # (sort key, description) of a move, looking `depth` moves ahead including it.
+    # (sort key, description) of a move.
     mover: int = game.player
     game.play(*move)
-    # Count every unfinished line as lost, then as won. What still holds is certain.
+    # Unfinished as loss, then win; what holds is certain.
     bounds: list[int] = []
     if can_end(game, depth - 1):
         for table, unknown in zip(tables, (-WIN, WIN)):
             value: int = -value_of(game, depth - 1, mover, unknown, table)
             bounds.append(value - (value > NEAR) + (value < -NEAR))
-    else:       # too early for a certain result, so don't spend time looking
+    else:       # too early to be certain
         bounds = [-WIN, WIN]
     worst, best = bounds
     if worst > NEAR:
@@ -159,7 +155,7 @@ def rate(game: Game, move: Move, depth: int, tables: list[Table]) -> tuple[tuple
         answer = (0, 0), "DRAW"
     else:
         score: int = 0
-        for d in range((depth - 1) % 2, depth, 2):      # shallower first orders the deeper ones
+        for d in range((depth - 1) % 2, depth, 2):      # shallow orders deeper
             score = -value_of(game, d, mover, 0, tables[2])
         score = max(-NEAR, min(NEAR, score))
         note: str = ", can't lose" if worst == 0 else ", can't win" if best == 0 else ""
@@ -169,16 +165,14 @@ def rate(game: Game, move: Move, depth: int, tables: list[Table]) -> tuple[tuple
 
 
 def estimate(game: Game, depth: int, alpha: int, beta: int, table: Table) -> int:
-    # The evaluated search, only exact between alpha and beta.
+    # Exact only inside alpha..beta.
     if sg.fast_lookwindow:
         return sg.fast_lookwindow(game, depth, alpha, beta)
     return search(game, depth, alpha, beta, evaluate, table)
 
 
 def best_moves(game: Game, moves: list[Move], depth: int) -> tuple[tuple[int, int], list[Move]]:
-    # The highest key rate() would give, and the moves that have it. Much quicker
-    # than rating them all, as a worse move is dropped once it is known to be worse.
-    # Put likely good moves first, as then more can be dropped.
+    # Best key and its moves. Faster than rating all; put good moves first.
     mover: int = game.player
     tables: list[Table] = [{}, {}, {}]
     top: tuple[int, int] = (-9, 0)
@@ -202,9 +196,9 @@ def best_moves(game: Game, moves: list[Move], depth: int) -> tuple[tuple[int, in
         else:
             kind: int = 1 if worst == 0 else -1 if most == 0 else 0
             if kind >= top[0]:
-                # only a score at least matching the best so far needs to be exact
+                # only ties need exactness
                 beta: int = 1 - top[1] if kind == top[0] and -NEAR < top[1] < NEAR else WIN
-                # shallower searches first, as they show the deeper one what to try
+                # shallow first for ordering
                 for d in range((depth - 1) % 2 or 2, depth - 1, 2):
                     estimate(game, d, -WIN, WIN, tables[2])
                 score: int = -estimate(game, depth - 1, -WIN, beta, tables[2])
@@ -218,7 +212,7 @@ def best_moves(game: Game, moves: list[Move], depth: int) -> tuple[tuple[int, in
 
 
 def different(game: Game) -> list[Move]:
-    # The legal moves, leaving out rotated and mirrored copies of each other.
+    # Legal moves minus mirrored copies.
     found: dict[tuple, Move] = {}
     for move in moves_in(game):
         game.play(*move)
@@ -229,58 +223,51 @@ def different(game: Game) -> list[Move]:
 
 def choose_move(game: Game, fixed: int | None = None,
                 report: Callable[[bool, float], None] | None = None) -> Move:
-    # The computer's move in the GUI. Solves exactly near the end. Otherwise looks
-    # `fixed` moves ahead, or without it 2, 4, 6... moves while that stays quick.
-    # `report(solving, fraction done)` lets the window show how far it has got.
+    # GUI's move: exact near the end, else `fixed` depth or deepen while quick.
+    # report(solving, fraction) shows progress.
     start: float = time.perf_counter()
     if sg.playable_empties(game) <= SOLVE_EMPTIES:
         if report:
             report(True, 0.0)
         answer: tuple[int, Move] | None = sg.solve(game, 81, SOLVE_SECONDS)
-        if answer and answer[0] >= 0:       # if lost, look for the longest resistance below
+        if answer and answer[0] >= 0:       # lost: resist longest
             return answer[1]
         start = time.perf_counter()
     moves: list[Move] = different(game)
     best: list[Move] = []
     depth: int = 2 if fixed is None else 2 - fixed % 2     # ends exactly on `fixed`
     while len(moves) > 1:
-        # the best moves from the last depth go first
+        # best first
         top, best = best_moves(game, sorted(moves, key=lambda move: move not in best), depth)
         if report and fixed:
             report(False, depth / fixed)
-        # stop at a certain win, at the depth asked for, or (with none asked for)
-        # when two moves deeper would take too long
+        # stop on certain win, asked depth, or too slow
         limit: float = THINK_SECONDS if sg.fast_lookahead else THINK_SECONDS / 3
         if top[0] == 3 or depth >= (fixed or 81) or (fixed is None and time.perf_counter() - start > limit):
             break
         depth += 2
     best = [move for move in moves if move in best] or moves
-    return random.choice(best)      # equally good moves: vary the games
+    return random.choice(best)      # vary equal moves
 
 
 # ---- Openings (--openings) ----
-# Rates openings: every position up to 5 moves from the start.
+# Rates positions up to 5 moves in.
 #
-#     python rate_moves.py --openings                      5 moves, searching 12 moves past them
-#     python rate_moves.py --openings --depth 14           search deeper (slower, better ratings)
-#     python rate_moves.py --openings --moves 3            shorter openings (much quicker)
-#     python rate_moves.py --openings --cores 4            how many CPU cores to use
+#     python rate_moves.py --openings                      12 moves past them
+#     python rate_moves.py --openings --depth 14           better, slower
+#     python rate_moves.py --openings --moves 3            quicker
+#     python rate_moves.py --openings --cores 4
 #
-# The positions after the last opening move are searched by the AI. Each earlier
-# position is rated by assuming both players then pick their best move. Mirrored
-# and rotated openings are only done once. Press Q to stop: finished searches are
-# kept in openings_search.txt, and the next run carries on from there.
-# The ratings are written to openings.txt.
-#
-# An opening where one side is certain to lose is written to openings_losses.txt
-# as soon as it is found, and is never searched again, at any depth.
+# The last positions are searched; earlier ones assume best play. Q stops; progress is in
+# openings_search.txt, ratings in openings.txt. Certain losses go to openings_losses.txt
+# and are never searched again.
 
 SEARCHES: str = os.path.join(TEXT, "openings_search.txt")   # one line per finished search
 RATINGS: str = os.path.join(TEXT, "openings.txt")
 LOSSES: str = os.path.join(TEXT, "openings_losses.txt")     # one line per certain result
 
 def key_of(game: Game) -> tuple:
-    # The same for a position and all its mirrored and rotated copies.
+    # Same for mirrors.
     copies: list[tuple] = []
     for perm, image in zip(sg.SYMMETRIES, sg.IMAGES):
         marks: list[int] = [0] * 18
@@ -292,8 +279,7 @@ def key_of(game: Game) -> tuple:
 
 
 def list_openings(length: int) -> tuple[list[dict[tuple, str]], dict[tuple, list[tuple]]]:
-    # levels[n] holds each different position after n moves, with a code for it;
-    # replies[key] lists the positions one move later.
+    # levels[n]: positions after n moves; replies[key]: next positions.
     levels: list[dict[tuple, str]] = [{key_of(Game()): ""}]
     replies: dict[tuple, list[tuple]] = {}
     for _ in range(length):
@@ -331,7 +317,7 @@ def moves_of(code: str) -> list[Move]:
 
 
 def continue_with(code: str, child: tuple) -> str:
-    # `code` with the move added that reaches `child` (or a mirror image of it).
+    # Extend `code` to reach `child`.
     game: Game = from_moves(code) if code else Game()
     for move in moves_in(game):
         game.play(*move)
@@ -343,11 +329,11 @@ def continue_with(code: str, child: tuple) -> str:
 
 
 def start_openings_worker() -> None:
-    signal.signal(signal.SIGINT, signal.SIG_IGN)    # only the main program handles Ctrl+C
+    signal.signal(signal.SIGINT, signal.SIG_IGN)    # main handles Ctrl+C
 
 
 def opening_search(job: tuple[str, int]) -> tuple[str, int]:
-    # The rating for the player to move, looking `depth` moves ahead.
+    # Rating for the mover.
     code, depth = job
     game: Game = from_moves(code)
     return code, value_of(game, depth, game.player, 0, {})
@@ -369,7 +355,7 @@ def load_searches(depth: int) -> dict[str, int]:
 
 
 class Losses:
-    # The openings whose result is certain, kept in LOSSES.
+    # Certain openings, kept in LOSSES.
 
     def __init__(self, levels: list[dict[tuple, str]], replies: dict[tuple, list[tuple]]) -> None:
         self.replies: dict[tuple, list[tuple]] = replies
@@ -378,7 +364,7 @@ class Losses:
         for parent, children in replies.items():
             for child in children:
                 self.parents.setdefault(child, []).append(parent)
-        self.values: dict[tuple, int] = {}      # certain ratings, for the player to move
+        self.values: dict[tuple, int] = {}      # certain, for the mover
         self.added: int = 0
         if os.path.exists(LOSSES):
             with open(LOSSES) as file:
@@ -387,17 +373,17 @@ class Losses:
                     try:        # code, loser, rating
                         self.values[key_of(from_moves(parts[0]))] = int(parts[2])
                     except (IndexError, ValueError):
-                        pass    # the heading, or a line that was cut off
+                        pass    # header or cut line
 
     def add(self, key: tuple, value: int) -> None:
-        # Note a certain result, then any shorter opening that it decides.
+        # Record it, and shorter openings it decides.
         if key in self.values or -NEAR <= value <= NEAR:
             return
         self.values[key] = value
         code: str = self.codes[key]
         if code:
             moves: int = len(moves_of(code))
-            # positive: the player to move wins, so whoever moved last has lost
+            # mover wins = last mover lost
             loser: str = "XO"[(moves - 1 if value > 0 else moves) % 2]
             new: bool = not os.path.exists(LOSSES)
             with open(LOSSES, "a") as file:
@@ -415,7 +401,7 @@ class Losses:
 
 def rate_openings(levels: list[dict[tuple, str]], replies: dict[tuple, list[tuple]], done: dict[str, int],
          certain: dict[tuple, int]) -> dict[tuple, int]:
-    # Rating for the player to move, wherever everything after it has been searched.
+    # Rating wherever all replies are done.
     values: dict[tuple, int] = {key: done[code] for key, code in levels[-1].items() if code in done}
     values.update({key: certain[key] for key in levels[-1] if key in certain})
     for level in reversed(levels[:-1]):
@@ -425,7 +411,7 @@ def rate_openings(levels: list[dict[tuple, str]], replies: dict[tuple, list[tupl
                 values[key] = certain[key]
             elif all(child in values for child in children):
                 value: int = max(-values[child] for child in children)
-                # a certain win or loss is one move further away from here
+                # one move further
                 values[key] = value - 1 if value > NEAR else value + 1 if value < -NEAR else value
     return values
 
@@ -445,7 +431,7 @@ def write_ratings(levels: list[dict[tuple, str]], replies: dict[tuple, list[tupl
                 if key in values:
                     children: list[tuple] = [c for c in replies.get(key, []) if c in values]
                     best: str = ""
-                    if children:    # the reply that is worst for the player who just moved
+                    if children:    # worst reply for last mover
                         best = continue_with(code, min(children, key=values.__getitem__))
                     rows.append((-values[key], code, best))
             rows.sort(key=lambda row: (-row[0], row[1]))
@@ -518,7 +504,7 @@ def openings_main() -> None:
     if first:
         print("Best first moves:", ", ".join(f"{levels[1][k]} ({shown(-values[k])})"
                                              for k in sorted(first, key=values.__getitem__)[:5]))
-        line: str = ""          # both sides picking their best move from the start
+        line: str = ""          # both play best
         key: tuple = key_of(Game())
         while key in replies and all(child in values for child in replies[key]):
             key = min(replies[key], key=values.__getitem__)
