@@ -41,10 +41,10 @@ static int abort_all;                       // set to stop every thread
 
 // Late positions, the bulk of the search, use a small cache-sized table.
 #ifndef SPLIT
-#define SPLIT 63            // fill level that goes there
+#define SPLIT 67            // fill level that goes there
 #endif
 #ifndef SMALL_BITS
-#define SMALL_BITS 14       // 2^14 buckets of 32 bytes: 512 KB
+#define SMALL_BITS 17       // 2^17 buckets of 32 bytes: 4 MB
 #endif
 static Entry small_table[2 << SMALL_BITS];
 static inline Entry *bucket(u64 h, int depth) {
