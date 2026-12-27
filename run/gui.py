@@ -786,7 +786,8 @@ def button_click(pos: tuple[int, int]) -> tuple[int, int] | None:
 def draw_button(screen: pygame.Surface, spot: pygame.Rect, text: str = "", selected: bool = False,
                 enabled: bool = True) -> None:
     # Raised box, optionally outlined.
-    face: Color = tuple((3 * p + f) // 4 for p, f in zip(PAPER, FAINT))
+    r, g, b = ((3 * p + f) // 4 for p, f in zip(PAPER, FAINT))
+    face: Color = (r, g, b)
     pygame.draw.rect(screen, FAINT, spot, border_radius=px(7))
     pygame.draw.rect(screen, face, (spot.x + px(1), spot.y + px(1), spot.w - px(2), spot.h - px(4)),
                      border_radius=px(6))
