@@ -1,6 +1,75 @@
 # Solver optimization log
 
-Notes for later changes to `solve_game.py`. Newest first.
+Notes for later changes to the solver. Newest first.
+
+## To do (listed 2026-12-27, nothing here done yet)
+
+"Measured" figures come from Claude's Linux machine. The rest are ideas with no
+measured gain.
+
+### First
+1. **Fix the slowdown on quick positions** from the last table change (measured,
+   see below). Either revert it, or do 2 and 3 and keep the gain.
+2. Stop wiping the tables before every solve: tag entries with a solve number
+   (bits 59-63 of `data` are free; mask `DEPTH`) and treat old tags as empty.
+   This also avoids allocating a new 64 MB table each time.
+3. Pick table sizes from the open count. Every `hardPos.py` worker now gets the
+   full 64 MB, even for tiny positions.
+
+### Startup (measured: `import solver` takes 91 ms, in every worker too)
+4. Build `TWOS` and `MOVES` in `solver.py` only when the C library is missing: 40 ms.
+5. Load weights with `from_buffer(weights)` in `build_solver.py`: 18 ms to 0.01 ms.
+
+### hardPos.py
+6. The main process spends about 70 us on each result (replay, mirror key,
+   learning, file append), so it tops out near 14,000 positions/s however many
+   cores there are. Keep the key from `choose()`, have workers return the
+   features, and write the searched file in batches.
+7. Send positions to workers in batches, not one message each.
+8. Replace the one `Pool` per core (3 helper threads each) with a process and pipe.
+9. The searched set takes about 75 bytes of memory per position, which adds up
+   on long runs. Use a sorted array plus a small set of new ones.
+
+### Solver (uttt.c)
+10. Let threads share one hard position below the first reply (`solve_parallel`
+    only splits at the top). Probably the biggest gain for one long solve.
+11. Refit the score weights: lower `LOOK_AHEAD` cut the score 17-19% but ran 4-8%
+    slower, so the score does not follow time well. Changes record scores.
+12. Profile-guided build trains on only 15 positions at 34 and 37 open. Try record
+    positions at several counts, and try clang on Windows.
+13. Re-test a bigger main table on 38-40 open (rejected on much older code).
+14. Move ordering weights only see one small board. Add the pattern of won boards
+    (needs training on your computer).
+15. Reuse one callback in `build_solver.search()` instead of making one and
+    swapping the Ctrl+C handler on every solve (only matters for tiny positions).
+
+### build_table.py (solving the game)
+16. Move the df-pn search from Python to C.
+17. Save progress in the background in a compact format; it now pickles and
+    compresses the whole table, pausing the search.
+
+### gui.py
+18. Cache the move history: each redraw copies the game and rebuilds it all.
+19. Cache rendered text.
+20. Download online results in the background, not before the window responds.
+21. Let the solver use threads sharing one table instead of separate processes.
+
+### retest.py and repo
+22. Option to retest on all cores (scores stay exact, seconds would not).
+23. Keep `data/progress.xz` (1.7 MB) out of git, unless you sync it that way.
+
+Not reviewed closely: `rate_moves.py`, `train.py`, `train_early_ai.py`,
+`play_terminal.py`, `benchmark.py`.
+
+## 2026-12-26: bigger late-position table (kept for now), prefetch (rejected)
+
+`SPLIT` 63 to 67 and `SMALL_BITS` 14 to 17: 7-16% faster on record positions of
+30-34 open. **But 2-4x slower on quick positions**, found afterwards: with the
+table cleared before each solve, as `hardPos.py` does, 14 open went from 0.06 to
+0.25 ms, 20 from 0.14 to 0.41, 24 from 0.42 to 0.91 and 28 from 1.9 to 3.8.
+Clearing alone went from 0.02 to 0.18 ms.
+
+Prefetching the next look-ahead bucket was 5% slower. Not kept.
 
 ## 2026-12-26: faster AI look-ahead (uttt.c, rate_moves.py), kept
 
