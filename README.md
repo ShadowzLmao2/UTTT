@@ -185,17 +185,17 @@ Press Q to stop a solve in `solve_position.py`, the record search or a retest, o
 ### Find hard positions
 
 ```sh
-python find_hard_positions.py 30                  # search until you press Q (N finishes up and moves on; N again skips)
-python find_hard_positions.py 30 --time 600       # stop after 10 minutes
-python find_hard_positions.py 30 --tries 1000     # stop after solving 1000 positions
-python find_hard_positions.py 30 --cores 6        # choose how many CPU cores
-python find_hard_positions.py 30 --start CODE     # build on a position of your choice
-python find_hard_positions.py 30 --no-shorten     # do not shorten new record codes (on by default)
-python find_hard_positions.py 2-81 --time 60      # 60 seconds per number, then start over
-python find_hard_positions.py 40-30 --tries 500   # count down
-python find_hard_positions.py 36,38,20-25 --time 600 --tries 1000   # whichever limit comes first
-python find_hard_positions.py 9-45 --time 600 --split 3             # three numbers at once, sharing the cores
-python find_hard_positions.py                     # carry on where you stopped
+python hardPos.py 30                  # search until you press Q (N finishes up and moves on; N again skips)
+python hardPos.py 30 --time 600       # stop after 10 minutes
+python hardPos.py 30 --tries 1000     # stop after solving 1000 positions
+python hardPos.py 30 --cores 6        # choose how many CPU cores
+python hardPos.py 30 --start CODE     # build on a position of your choice
+python hardPos.py 30 --no-shorten     # do not shorten new record codes (on by default)
+python hardPos.py 2-81 --time 60      # 60 seconds per number, then start over
+python hardPos.py 40-30 --tries 500   # count down
+python hardPos.py 36,38,20-25 --time 600 --tries 1000   # whichever limit comes first
+python hardPos.py 9-45 --time 600 --split 3             # three numbers at once, sharing the cores
+python hardPos.py                     # carry on where you stopped
 ```
 
 The number is how many squares are open. Add `--restart` to start a list of numbers from the beginning again. Progress is saved in `hardest_pos_progress.txt`.
@@ -339,7 +339,7 @@ Possible positions after each turn. Positions that match after rotating, flippin
 | `run/solve_position.py` | Solve one position, and keep the slowest ones |
 | `run/rate_moves.py` | Rate moves a few turns ahead, and rate openings |
 | `run/build_table.py` | Build a table of best moves |
-| `run/find_hard_positions.py`, `run/retest_records.py` | Records, and shortening their codes |
+| `run/hardPos.py`, `run/retest_records.py` | Records, and shortening their codes |
 | `run/benchmark.py` | Timing and correctness tests |
 | `run/train_weights.py`, `run/train_early_ai.py` | Training |
 | `core/config.py` | Settings |
