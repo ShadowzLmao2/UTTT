@@ -59,7 +59,7 @@ static inline void add_bits(Sq *s, int b, u64 bits) {
     else s->hi |= bits << 9 * (b - 7);
 }
 
-// ---- learned move ordering (train_weights.py) ----
+// ---- learned move ordering (train.py) ----
 // Corrections to the hand score, in 1/64ths. All zero = no learning.
 #define SCALE 64
 #define PATTERNS 19683          // 3x3 fillings: 3^9

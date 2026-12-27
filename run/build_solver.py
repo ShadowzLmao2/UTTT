@@ -23,7 +23,7 @@ LIBRARY = os.path.join(CORE, "uttt.dll" if os.name == "nt" else "uttt.so")
 LOW = (1 << 63) - 1
 CHECK = ctypes.CFUNCTYPE(ctypes.c_int)
 
-# weights from train_weights.py
+# weights from train.py
 WEIGHTS_FILE = os.path.join(DATA, "weights.bin")
 WEIGHT_COUNT = 19683 * 10 + 3
 
