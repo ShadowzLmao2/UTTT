@@ -82,6 +82,7 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | R | Restart |
 | Space | Auto move: the move with the best evaluation. A proven draw is only taken if no move that could still win is rated as high (ties are picked at random) |
 | L | Load a position from its code |
+| E | Set up a position: pick X, O or Erase (or press X, O, Backspace) and click squares, right click erases, choose who moves and where, then Enter (Esc cancels). Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. P then prints an 83 character code that L loads. The editor says whether a real game could reach the position. X won, O won and Draw mark a whole board, and the editor chooses what is inside it, and Fill in (F) adds marks to other boards when the position needs them to be reachable |
 | Ctrl+V | Load a copied position code straight away |
 | I | Choose what the AI plays: O, then X, then both, then off |
 | + / - | Change how many moves ahead the AI and the evaluations look (1 to 20; starts at 14, and each 2 more is about 10 times slower) |
@@ -185,17 +186,18 @@ Press Q to stop a solve in `solve_position.py`, the record search or a retest, o
 ### Find hard positions
 
 ```sh
-python find_hard_positions.py 30                  # search until you press Q (N finishes up and moves on; N again skips)
-python find_hard_positions.py 30 --time 600       # stop after 10 minutes
-python find_hard_positions.py 30 --tries 1000     # stop after solving 1000 positions
-python find_hard_positions.py 30 --cores 6        # choose how many CPU cores
-python find_hard_positions.py 30 --start CODE     # build on a position of your choice
-python find_hard_positions.py 30 --no-shorten     # do not shorten new record codes (on by default)
-python find_hard_positions.py 2-81 --time 60      # 60 seconds per number, then start over
-python find_hard_positions.py 40-30 --tries 500   # count down
-python find_hard_positions.py 36,38,20-25 --time 600 --tries 1000   # whichever limit comes first
-python find_hard_positions.py 9-45 --time 600 --split 3             # three numbers at once, sharing the cores
-python find_hard_positions.py                     # carry on where you stopped
+python run/hardPos.py 30                  # search until you press Q (N finishes up and moves on; N again skips)
+python run/hardPos.py 30 --time 600       # stop after 10 minutes
+python run/hardPos.py 30 --tries 1000     # stop after solving 1000 positions
+python run/hardPos.py 30 --cores 6        # choose how many CPU cores
+python run/hardPos.py 30 --start CODE     # build on a position of your choice
+python run/hardPos.py --add CODE                # check your own position, save it if hard enough
+python run/hardPos.py 30 --no-shorten     # do not shorten new record codes (on by default)
+python run/hardPos.py 2-81 --time 60      # 60 seconds per number, then start over
+python run/hardPos.py 40-30 --tries 500   # count down
+python run/hardPos.py 36,38,20-25 --time 600 --tries 1000   # whichever limit comes first
+python run/hardPos.py 9-45 --time 600 --split 3             # three numbers at once, sharing the cores
+python run/hardPos.py                     # carry on where you stopped
 ```
 
 The number is how many squares are open. Add `--restart` to start a list of numbers from the beginning again. Progress is saved in `hardest_pos_progress.txt`.
@@ -218,15 +220,15 @@ It is worked out from counts of the solver's work instead of a stopwatch, so it 
 ### Retest
 
 ```sh
-python retest_records.py                 # solve every record again
-python retest_records.py 25 27 30        # only these numbers of open squares
-python retest_records.py 9-20            # a range
-python retest_records.py 40-30           # a range backwards
-python retest_records.py 9-20 30,35      # ranges and numbers together
-python retest_records.py --back          # look for harder records
-python retest_records.py --back 9-28     # the same, for a range
-python retest_records.py --fill          # improve outlier records
-python retest_records.py --fill 20-35 --time 300   # a range, up to 300 s on each
+python run/retest_records.py                 # solve every record again
+python run/retest_records.py 25 27 30        # only these numbers of open squares
+python run/retest_records.py 9-20            # a range
+python run/retest_records.py 40-30           # a range backwards
+python run/retest_records.py 9-20 30,35      # ranges and numbers together
+python run/retest_records.py --back          # look for harder records
+python run/retest_records.py --back 9-28     # the same, for a range
+python run/retest_records.py --fill          # improve outlier records
+python run/retest_records.py --fill 20-35 --time 300   # a range, up to 300 s on each
 ```
 
 Retesting **overwrites** each record's time and score, even if the new time is shorter. Copy the records file first to keep the old values.
@@ -238,9 +240,9 @@ With `--fill`, an outlier is a record with a lower score than one with fewer ope
 ### Shorten codes
 
 ```sh
-python retest_records.py --shorten CODE               # find a shorter code for a position
-python retest_records.py --shorten                    # shorten all record codes
-python retest_records.py --shorten CODE --time 120    # search longer (default 60 s per code)
+python run/retest_records.py --shorten CODE               # find a shorter code for a position
+python run/retest_records.py --shorten                    # shorten all record codes
+python run/retest_records.py --shorten CODE --time 120    # search longer (default 60 s per code)
 ```
 
 ## Slowest positions
@@ -339,7 +341,7 @@ Possible positions after each turn. Positions that match after rotating, flippin
 | `run/solve_position.py` | Solve one position, and keep the slowest ones |
 | `run/rate_moves.py` | Rate moves a few turns ahead, and rate openings |
 | `run/build_table.py` | Build a table of best moves |
-| `run/find_hard_positions.py`, `run/retest_records.py` | Records, and shortening their codes |
+| `run/hardPos.py`, `run/retest_records.py` | Records, and shortening their codes |
 | `run/benchmark.py` | Timing and correctness tests |
 | `run/train_weights.py`, `run/train_early_ai.py` | Training |
 | `core/config.py` | Settings |

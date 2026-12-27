@@ -499,7 +499,7 @@ import build_solver
 shared: tuple[Callable, Callable, Callable, Callable] | None = None     # set by build_solver: what solver.py needs to use threads
 fast_shorten: Callable[..., tuple[list[Move] | None, bool]] | None = None   # set by build_solver: retest_records.py's search in C
 fast_progress: Callable[[], tuple[float, int]] | None = None            # set by build_solver: how far the C search is
-fast_candidates: Callable[..., list] | None = None      # set by build_solver, for find_hard_positions.py
+fast_candidates: Callable[..., list] | None = None      # set by build_solver, for hardPos.py
 fast_lookahead: Callable[..., int] | None = None       # set by build_solver, for rate_moves.py
 fast_lookwindow: Callable[..., int] | None = None   # the same, exact only inside a window
 fast_think: "Callable | None" = None      # the computer player, see rate_moves.best_move()

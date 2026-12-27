@@ -33,7 +33,7 @@
 # ordering) at the start, after each save and at the end. It is measured on
 # positions that are never used to decide what gets saved, so it isn't flattering.
 #
-# "work" is the same score find_hard_positions.py gives: lower is better.
+# "work" is the same score hardPos.py gives: lower is better.
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
@@ -54,7 +54,7 @@ from collections.abc import Callable
 from typing import Any
 
 import build_solver
-import find_hard_positions
+import hardPos
 import solver as sg
 from game import Game
 
@@ -169,7 +169,7 @@ def solve(lib, state, watch: Watch, rate: float) -> tuple[int, int, int]:
             result = goal
             break
     lib.uttt_work(counts)
-    nanoseconds = find_hard_positions.EXPANDED_NS * counts[0] + find_hard_positions.PROBE_NS * counts[1]
+    nanoseconds = hardPos.EXPANDED_NS * counts[0] + hardPos.PROBE_NS * counts[1]
     return result, total, max(1, round(nanoseconds * rate / 1000))
 
 
@@ -396,14 +396,14 @@ def main() -> None:
         os.remove(HISTORY)
 
     path = build_trainer()
-    rate = find_hard_positions.factor()     # turns counts into the records' work score
+    rate = hardPos.factor()     # turns counts into the records' work score
     watch = Watch()
     flag = multiprocessing.RawValue(ctypes.c_int, 0)
     taken = multiprocessing.Value(ctypes.c_int, 0)
     old_handler = signal.signal(signal.SIGINT, lambda *_: watch.press())
     try:
         with multiprocessing.Pool(args.cores, start_worker, (path, flag, rate, taken)) as pool, \
-                find_hard_positions.keyboard() as pressed:
+                hardPos.keyboard() as pressed:
             watch.pressed = pressed
             train(args, Team(pool, args.cores, flag, taken), watch)
     except Stopped:

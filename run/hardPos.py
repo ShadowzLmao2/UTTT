@@ -1,24 +1,26 @@
 # Looks for the hardest position to solve with a given number of open squares.
 #
-#     python find_hard_positions.py 30                 press Q (or Ctrl+C) to stop and see the best
+#     python hardPos.py 30                 press Q (or Ctrl+C) to stop and see the best
 #                                                            press N to go on to the next number. The
 #                                                            positions being solved are finished first;
 #                                                            press N again to skip them
-#     python find_hard_positions.py 30 --cores 4       use 4 CPU cores
-#     python find_hard_positions.py 30 --time 600     stop after 10 minutes
-#     python find_hard_positions.py 30 --tries 1000   stop after solving 1000 positions
-#     python find_hard_positions.py 30 --start CODE   carry on from an earlier record
-#     python find_hard_positions.py 30 --no-shorten   leave new record codes as found (they are
+#     python hardPos.py 30 --cores 4       use 4 CPU cores
+#     python hardPos.py 30 --time 600     stop after 10 minutes
+#     python hardPos.py 30 --tries 1000   stop after solving 1000 positions
+#     python hardPos.py 30 --start CODE   carry on from an earlier record
+#     python hardPos.py --add CODE        check a position of your own, and save
+#                                                            it if it is one of the two hardest
+#     python hardPos.py 30 --no-shorten   leave new record codes as found (they are
 #                                                            shortened otherwise)
 #
 # Several numbers: it works through them in the order written, giving each one the
 # --time and/or --tries, then starts over, until you press Q.
-#     python find_hard_positions.py 2-81 --time 60
-#     python find_hard_positions.py 40-30 --tries 500
-#     python find_hard_positions.py 36,38,20-25 --time 600 --tries 1000   whichever comes first
-#     python find_hard_positions.py 9-45 --time 600 --split 3   three numbers at once, sharing the cores
-#     python find_hard_positions.py                  carry on where you stopped
-# The place is saved in hardest_pos_progress.txt. Running the same list again also
+#     python hardPos.py 2-81 --time 60
+#     python hardPos.py 40-30 --tries 500
+#     python hardPos.py 36,38,20-25 --time 600 --tries 1000   whichever comes first
+#     python hardPos.py 9-45 --time 600 --split 3   three numbers at once, sharing the cores
+#     python hardPos.py                  carry on where you stopped
+# The place is saved in progress.txt. Running the same list again also
 # carries on; add --restart to go back to the beginning. A different list starts
 # at its beginning and replaces the saved place.
 #
@@ -55,7 +57,7 @@ from solve_position import from_moves
 from game import Game, Move, WINS, FULL
 from build_solver import CORE, DATA, ROOT, TEXT
 
-PROGRESS: str = os.path.join(TEXT, "hardest_pos_progress.txt")
+PROGRESS: str = os.path.join(TEXT, "progress.txt")
 NEEDS_TIME: int = 40        # above this many open squares a position may never finish
 KEEP: int = 10              # how many of the hardest positions to build on
 FRESH: float = 0.25         # share of positions made from a new random game
@@ -577,6 +579,36 @@ def announce(message: str) -> None:
     show(drawn, message)
 
 
+def add_code(code: str, shorten_it: bool) -> None:
+    # Solve a position given by hand, and save it if it ranks first or second for
+    # its number of open squares. Raises ValueError if the code can't be used.
+    code = "".join(code.split())
+    moves: list[Move] = moves_of(code)
+    game: Game = replay(moves)
+    if game.over:
+        raise ValueError("that game is already over")
+    empties: int = sg.playable_empties(game)
+    old: list[str] | None = load_records().get(empties)
+    print(f"{empties} open squares. Solving, which can take a long time (Ctrl+C to stop)...", flush=True)
+    seconds: float
+    score: int
+    _, seconds, score = measure(moves)
+    print(f"Yours:   {describe(seconds, score)}")
+    if old:
+        print(f"Record:  {describe(float(old[1]), int(old[3]) if len(old) > 3 else None)}")
+    best: bool = save_record(empties, seconds, code, score)
+    second: list[str] | None = load_records(SECOND).get(empties)
+    if best:
+        print(f"New record for {empties} open squares, saved.")
+        if shorten_it:
+            shortener.add(empties, code)
+            shortener.finish()
+    elif second and second[2] == code:
+        print("Not a record, but the second hardest. Saved in the second records.")
+    else:
+        print("Not saved: it is not harder than what is already there.")
+
+
 class Shortener:
     # Shortens the codes of new records, one at a time, in a process of its own so
     # the search carries on.
@@ -937,6 +969,8 @@ def main() -> None:
                         help="open squares (1-81): one number, a range like 2-81, or a list like 40,38,20-25")
     parser.add_argument("--cores", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--start", metavar="CODE", help="digit code of an earlier record to build on")
+    parser.add_argument("--add", metavar="CODE",
+                        help="check a position of your own and save it if it is one of the two hardest")
     parser.add_argument("--time", type=float, help="stop after this many seconds (for each number, if several)")
     parser.add_argument("--tries", type=int, help="stop after solving this many positions (for each number)")
     parser.add_argument("--split", type=int,
@@ -954,6 +988,18 @@ def main() -> None:
         parser.error("--tries must be above 0")
     if args.split is not None and args.split < 1:
         parser.error("--split must be above 0")
+
+    if args.add is not None:
+        if args.empties is not None or args.start is not None:
+            parser.error("--add takes only a code")
+        shortener.on = args.shorten is not False
+        try:
+            add_code(args.add, shortener.on)
+        except ValueError as error:
+            parser.error(f"--add: {error}")
+        except KeyboardInterrupt:
+            print("\nStopped, nothing saved.")
+        return
 
     saved: dict | None = load_progress()
     text: str
