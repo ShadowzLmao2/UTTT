@@ -1,9 +1,9 @@
 # Looks for the hardest position to solve with a given number of open squares.
 #
 #     python hardPos.py 30                 press Q (or Ctrl+C) to stop and see the best
-#                                                            press N to go on to the next number. The
-#                                                            positions being solved are finished first;
-#                                                            press N again to skip them
+#                                                            press N to go on to the next number at
+#                                                            once. Cores still solving finish first, then
+#                                                            join in; press S to drop their positions
 #     python hardPos.py 30 --cores 4       use 4 CPU cores
 #     python hardPos.py 30 --time 600     stop after 10 minutes
 #     python hardPos.py 30 --tries 1000   stop after solving 1000 positions
@@ -38,7 +38,6 @@ import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
 import argparse
-import ctypes
 import hashlib
 import json
 import math
@@ -62,7 +61,10 @@ NEEDS_TIME: int = 40        # above this many open squares a position may never 
 KEEP: int = 10              # how many of the hardest positions to build on
 FRESH: float = 0.25         # share of positions made from a new random game
 GIVE_UP: int = 100_000      # stop after this many tries in a row find nothing new
-QUEUE: int = 4               # positions waiting per core
+QUEUE: int = 4               # fewest positions waiting per core
+QUEUE_SECONDS: float = 0.1   # work kept waiting for each core, so quick positions don't run out
+QUEUE_MOST: int = 500        # most positions waiting per core
+IDLE_SHOWN: float = 1.0      # a core is shown as waiting after this long with nothing to do
 SAMPLE: int = 16             # candidates compared to choose the next one to solve
 EXPLORE: float = 0.2         # share chosen blindly, so the guesses don't narrow too far
 LEARN_FIRST: int = 40        # results needed before the guesses are used
@@ -212,11 +214,11 @@ def moves_of(code: str) -> list[Move]:
 
 
 # Progress of the position each worker is solving, shared with the main program.
-# Three numbers per worker: when it started (0 = idle), share done and
+# Three numbers per worker: when it started (0 or minus the time = idle), share done and
 # which question it is on (1 = can it win, 2 = can it draw).
 progress: MutableSequence[float] = []      # empty outside a worker
 slot: int = 0               # this worker's first number in `progress`
-winding: ctypes.c_byte = ctypes.c_byte(0)     # 1 = don't start the positions still queued
+dead: MutableSequence[int] = [0] * 64   # numbers of the searches whose queued positions to skip
 reported: float = 0.0       # when this worker last reported
 plain_check_in: Callable[[], None] = sg.check_in
 
@@ -255,33 +257,26 @@ def report_check_in() -> None:
         progress[slot + 1], progress[slot + 2] = share_done()
 
 
-def start_worker(shared, counter, flag) -> None:
-    global progress, slot, winding
-    winding = flag
+def start_worker(shared, flags) -> None:
+    global progress, dead
+    dead = flags
     signal.signal(signal.SIGINT, signal.SIG_IGN)    # only the main program handles it
     progress = shared
-    with counter.get_lock():
-        slot = counter.value % (len(shared) // 3) * 3
-        counter.value += 1
     sg.check_in = report_check_in
 
 
-def core_bars(shared, empties: int) -> list[str]:
-    # One line per core. A bar appears once its position has taken over 1 s.
-    lines: list[str] = []
-    for i in range(0, len(shared), 3):
-        began, done, question = shared[i:i + 3]
-        name: str = f"{empties:>2} open, core {i // 3 + 1:<2}"
-        seconds: float = time.monotonic() - began
-        if not began:
-            lines.append(f"{name} waiting")
-        elif seconds < 1 or not question:
-            lines.append(f"{name} on quick positions")
-        else:
-            filled: int = int(done * 20)
-            goal: str = "win?" if question == 1 else "draw?"
-            lines.append(f"{name} [{'#' * filled}{'-' * (20 - filled)}] {done:4.0%} {goal:<5} {seconds:.0f} s")
-    return lines
+def core_bar(shared) -> str:
+    # What one core is doing. A bar appears once its position has taken over 1 s.
+    # Short gaps between positions don't count as waiting.
+    began, done, question = shared[:3]
+    now: float = time.monotonic()
+    if began <= 0:
+        return "waiting" if began == 0 or now + began >= IDLE_SHOWN else "on quick positions"
+    if now - began < 1 or not question:
+        return "on quick positions"
+    filled: int = int(done * 20)
+    goal: str = "win?" if question == 1 else "draw?"
+    return f"[{'#' * filled}{'-' * (20 - filled)}] {done:4.0%} {goal:<5} {now - began:.0f} s"
 
 
 # ---- the score ----
@@ -397,13 +392,13 @@ def measure(moves: list[Move]) -> tuple[list[Move], float, int]:
     sg.solve(replay(moves), 81)     # no time limit
     seconds: float = time.perf_counter() - start
     if progress:
-        progress[slot] = 0
+        progress[slot] = -time.monotonic()      # idle since now
     return moves, seconds, max(1, round(work() * rate * 1e6))
 
 
-def solve_queued(moves: list[Move]) -> tuple[list[Move], float, int] | None:
-    # Runs in a worker. None if the search is finishing up, so nothing new starts.
-    return None if winding.value else measure(moves)
+def solve_queued(number: int, moves: list[Move]) -> tuple[list[Move], float, int] | None:
+    # Runs in a worker. None if that search has moved on, so nothing new starts for it.
+    return None if dead[number % len(dead)] == number else measure(moves)
 
 
 def load_records(path: str = RECORDS) -> dict[int, list[str]]:
@@ -491,13 +486,16 @@ def write_records(records: dict[int, list[str]], path: str = RECORDS) -> None:
 
 
 next_wanted: bool = False    # N was pressed: move on to the next number
+skip_wanted: bool = False    # S was pressed: drop positions left from earlier numbers
 
 
 def stops(key: str) -> bool:
     # Handle one key press. True if it is Q.
-    global next_wanted
+    global next_wanted, skip_wanted
     if key.lower() == "n":
         next_wanted = True
+    if key.lower() == "s":
+        skip_wanted = True
     return key.lower() == "q"
 
 
@@ -669,15 +667,65 @@ def start_from(empties: int, code: str) -> list[Move]:
     return start
 
 
+class Core:
+    # One worker process. It stays from one number to the next, so a new search can
+    # use the other cores while this one finishes what it was solving.
+    def __init__(self, number: int, flags) -> None:
+        self.number, self.flags = number, flags
+        self.jobs: list[tuple[AsyncResult, "Search"]] = []
+        self.start()
+
+    def start(self) -> None:
+        self.shared = multiprocessing.Array("d", 3, lock=False)
+        self.pool = multiprocessing.Pool(1, start_worker, (self.shared, self.flags))
+
+    def submit(self, search: "Search", moves: list[Move]) -> None:
+        job: AsyncResult = self.pool.apply_async(solve_queued, (search.number, moves))
+        self.jobs.append((job, search))
+        search.jobs.append(job)
+
+    def prune(self) -> None:
+        self.jobs = [(job, search) for job, search in self.jobs if not job.ready()]
+
+    def restart(self) -> None:
+        # Drop whatever it is solving.
+        self.close()
+        for job, search in self.jobs:
+            if job in search.jobs:
+                search.jobs.remove(job)
+        self.jobs = []
+        self.start()
+
+    def close(self) -> None:
+        self.pool.terminate()
+        self.pool.join()
+
+
+class Crew:
+    def __init__(self, cores: int) -> None:
+        self.flags = multiprocessing.Array("q", 64, lock=False)
+        self.cores: list[Core] = [Core(number, self.flags) for number in range(1, cores + 1)]
+        self.searches: int = 0      # searches made so far, to number them
+
+    def close(self) -> None:
+        for core in self.cores:
+            core.close()
+
+
 class Search:
     # The search for the hardest position with one number of open squares, on its
-    # own cores. step() is called over and over until it returns True.
-    def __init__(self, empties: int, cores: int, time_limit: float | None, tries: int | None,
-                 start: list[Move], given: bool, brief: bool,
+    # cores. step() is called over and over until it is over() and hands them on.
+    def __init__(self, empties: int, crew: Crew, cores: list[Core], time_limit: float | None,
+                 tries: int | None, start: list[Move], given: bool, brief: bool,
                  earlier: tuple[int, float] = (0, 0.0)) -> None:
         # `given` means `start` came from --start. `earlier` is the positions tried
         # and seconds spent on this number before stopping last time.
         self.empties, self.cores, self.start, self.brief = empties, cores, start, brief
+        crew.searches += 1
+        self.number: int = crew.searches
+        self.flags = crew.flags
+        self.winding: bool = False      # time is up or N was pressed: nothing new starts
+        self.ticked: float = time.monotonic()    # when step() last ran
         self.earlier = earlier
         self.tries: int | None = None if tries is None else tries - earlier[0]
         self.rng: random.Random = random.Random()
@@ -696,16 +744,12 @@ class Search:
             self.seen.add(repeat_key(replay(start)))
             if not brief:
                 print(f"Record to beat: {describe(self.best[0][0], self.best[0][2])}  {saved[2]}")
-        self.shared = multiprocessing.Array("d", cores * 3, lock=False)
-        self.winding = multiprocessing.Value("b", 0, lock=False)
-        self.pool = multiprocessing.Pool(cores, start_worker,
-                                         (self.shared, multiprocessing.Value("i", 0), self.winding))
         self.began: float = time.monotonic()
         self.end: float = float("inf") if time_limit is None else self.began + time_limit - earlier[1]
         self.time_limit: float | None = time_limit
         if given:  # solve this one first, so it can be built on
             self.seen.add(repeat_key(replay(start)))
-            self.jobs.append(self.pool.apply_async(solve_queued, (start,)))
+            cores[0].submit(self, start)
 
     def totals(self) -> tuple[int, float]:
         # Positions tried and seconds spent on this number, over all runs.
@@ -714,7 +758,8 @@ class Search:
 
     def wind_down(self) -> None:
         # Start nothing new, but finish what the cores are solving now.
-        self.winding.value = 1
+        self.winding = True
+        self.flags[self.number % len(self.flags)] = self.number
 
     def collect(self) -> None:
         for job in [j for j in self.jobs if j.ready()]:
@@ -738,11 +783,21 @@ class Search:
 
     def fill(self) -> None:
         # Queue more positions for the cores.
+        # not behind a position of an earlier search: that core joins once it is done
+        free: list[Core] = self.free()
+        if not free:
+            return
         parents: list[list[Move]] = [entry[1] for entry in self.best]
         if self.start and self.start not in parents:
             parents.append(self.start)
-        for _ in range(200):        # a few tries at a time, so Q is checked often
-            if len(self.jobs) >= self.cores * QUEUE or (
+        # enough waiting to outlast a turn of the main loop, however quick they are
+        recent: list[float] = self.finished[-50:]
+        each: float = sum(recent) / len(recent) if recent else QUEUE_SECONDS
+        depth: int = min(QUEUE_MOST, max(QUEUE, round(QUEUE_SECONDS / max(each, 1e-6))))
+        until: float = time.monotonic() + 0.02      # not too long at once, so Q is checked often
+        while time.monotonic() < until:
+            core: Core = min(free, key=lambda each: len(each.jobs))
+            if len(core.jobs) >= depth or (
                     self.tries is not None and self.tried + len(self.jobs) >= self.tries):
                 break
             found: tuple[list[Move], tuple[int, ...]] | None
@@ -750,43 +805,59 @@ class Search:
             found, wasted = choose(self.rng, self.empties, parents, self.model, self.seen)
             if found is None:
                 self.misses += wasted
+                if self.misses >= GIVE_UP:
+                    break
                 continue
             self.misses = 0
             self.seen.add(found[1])
-            self.jobs.append(self.pool.apply_async(solve_queued, (found[0],)))
+            core.submit(self, found[0])
 
-    def step(self) -> bool:
-        # True once this number is finished and nothing is still being solved.
+    def step(self) -> None:
         self.collect()
-        if (time.monotonic() >= self.end or (self.tries is not None and self.tried >= self.tries)
-                or (self.misses >= GIVE_UP and not self.jobs)):
+        now: float = time.monotonic()
+        if not self.free():     # its clock stands still until a core can take its positions
+            self.began += now - self.ticked
+            self.end += now - self.ticked
+        self.ticked = now
+        if now >= self.end and not self.winding:
             self.wind_down()
-        if self.winding.value:
-            return not self.jobs
-        self.fill()
-        return False
+        if not self.over():
+            self.fill()
 
-    def lines(self) -> list[str]:
+    def free(self) -> list[Core]:
+        # Its cores that aren't still solving something from an earlier number.
+        return [core for core in self.cores if all(search is self for _, search in core.jobs)]
+
+    def over(self) -> bool:
+        # True once it has nothing more to hand out, though cores may still be on it.
+        return (self.winding or self.misses >= GIVE_UP
+                or (self.tries is not None and self.tried + len(self.jobs) >= self.tries))
+
+    def lines(self, alone: bool) -> list[str]:
+        # `alone`: no other number is being searched, so it is named once, on top.
         now: float = time.monotonic()
         status: str = f"{self.tried:,} tried."
         if self.tries is not None:
-            left: str = eta(self.tried, self.tries, self.finished, self.cores, self.end - now)
+            left: str = eta(self.tried, self.tries, self.finished, len(self.cores), self.end - now)
             status = f"{left}, {self.tried:,}/{self.tries:,} tried."
         if self.time_limit is not None:      # a bar for the time used up
             used: float = min(1.0, (self.earlier[1] + now - self.began) / self.time_limit)
             filled: int = int(used * 20)
             status = f"time [{'#' * filled}{'-' * (20 - filled)}] {used:4.0%}  {status}"
-        if self.winding.value:
-            status += " Finishing up..."
-        return core_bars(self.shared, self.empties) + [f"{self.empties:>2} open: {status}"]
-
-    def close(self) -> None:
-        # Ends at once, dropping anything still being solved.
-        self.pool.terminate()
-        self.pool.join()
+        name: str = f"{self.empties:>2} open"
+        lines: list[str] = [f"{self.empties} open"] if alone else []
+        for core in self.cores:
+            what: str = core_bar(core.shared)
+            old: Search | None = next((search for _, search in core.jobs if search is not self), None)
+            if old:
+                what = f"finishing {old.empties} open  {what}"
+            lines.append(("" if alone else f"{name}, ") + f"core {core.number:>2}: {what}")
+        return lines + [status if alone else f"{name}: {status}"]
 
     def report(self) -> None:
-        took: float = time.monotonic() - self.began
+        took: float = max(0.0, time.monotonic() - self.began)
+        if self.brief and not self.tried:       # left before it got anywhere
+            return
         if self.brief:
             hardest: str = describe(self.best[0][0], self.best[0][2]) if self.best else "nothing finished"
             print(f"  {self.empties} open: {self.tried:,} tried in {took:.1f} s. Hardest: {hardest}", flush=True)
@@ -802,60 +873,73 @@ class Search:
         print(sg.encode(Game(), moves))
 
 
-def run_searches(running: list[Search | None], refill: Callable[[], None],
+def run_searches(crew: Crew, running: list[Search | None], refill: Callable[[], None],
                  stop_pressed: Callable[[], bool], tick: Callable[[], None]) -> bool:
     # Run the searches in `running` side by side. refill() may put new ones in the
-    # empty (None) places. Returns True if you asked it to stop.
-    global next_wanted
-    next_wanted = False
+    # empty (None) places. A search that has nothing more to hand out leaves its
+    # place at once, and is reported when its last positions are done.
+    # Returns True if you asked it to stop.
+    global next_wanted, skip_wanted
+    next_wanted = skip_wanted = False
     stopped: bool = False
+    finishing: list[Search] = []
     drawn: float = 0.0          # when the bottom lines were last drawn
     if os.name == "nt":
         os.system("")   # lets Windows terminals redraw lines
     try:
         while True:
+            for core in crew.cores:
+                core.prune()
             refill()
             active: list[Search] = [search for search in running if search]
-            if not active:
+            if not active and not finishing:
                 break
             if stop_pressed():
                 stopped = True
                 break
-            if next_wanted:     # finish up and move on; a second N skips the wait
+            if next_wanted:     # move on at once
                 next_wanted = False
-                fresh: list[Search] = [search for search in active if not search.winding.value]
-                for search in fresh:
+                for search in active:
                     search.wind_down()
                     search.skipped = True
-                if not fresh:
-                    for search in active:
-                        search.end = 0.0
-                        search.jobs.clear()
+            if skip_wanted:     # drop what earlier searches are still solving
+                skip_wanted = False
+                for core in crew.cores:
+                    if any(search in finishing for _, search in core.jobs):
+                        core.restart()
             tick()
             shortener.step()
             for i, search in enumerate(running):
-                if search and search.step():
+                if search:
+                    search.step()
+                    if search.over():
+                        finishing.append(search)
+                        running[i] = None
+            for search in finishing[:]:
+                search.collect()
+                if time.monotonic() >= search.end and not search.winding:
+                    search.wind_down()
+                if not search.jobs:
+                    finishing.remove(search)
                     show([])
-                    search.close()
                     search.report()
-                    running[i] = None
             if time.monotonic() - drawn >= 0.25:
                 drawn = time.monotonic()
-                lines: list[str] = [line for search in running if search for line in search.lines()]
+                shown: list[Search] = [search for search in running if search]
+                lines: list[str] = [line for search in shown for line in search.lines(len(shown) == 1)]
+                if not shown:       # nothing left to start: show who is still busy
+                    lines = [f"core {core.number:>2}: finishing {core.jobs[0][1].empties} open  {core_bar(core.shared)}"
+                             for core in crew.cores if core.jobs]
                 if lines:
-                    show(lines + ["Q to stop, N to finish up and move on (N again to skip)."])
+                    show(lines + ["Q to stop, N for the next number, S to drop positions left over."])
             time.sleep(0.005)
     except KeyboardInterrupt:
         stopped = True
     finally:
         show([])
-        for search in running:
-            if search:
-                search.close()
     if stopped:
-        for search in running:
-            if search:
-                search.report()
+        for search in finishing + [search for search in running if search]:
+            search.report()
     return stopped
 
 
@@ -903,6 +987,8 @@ def cycle(state: dict, cores: int) -> None:
     running: list[Search | None] = [None] * split
     places: list[list] = [[] for _ in range(split)]     # index and lap of each running search
     saved_at: float = 0.0
+    crew: Crew = Crew(cores)
+    teams: list[list[Core]] = [crew.cores[i::split] for i in range(split)]    # each place's cores
 
     def keep() -> None:
         active = [places[i] + list(search.totals()) for i, search in enumerate(running) if search]
@@ -933,7 +1019,7 @@ def cycle(state: dict, cores: int) -> None:
                         state["index"], state["lap"] = 0, state["lap"] + 1
                 if (limit is not None and spent >= limit) or (tries is not None and tried >= tries):
                     continue
-                share: int = cores // split + (i < cores % split)
+                share: int = len(teams[i])
                 show([])
                 print(f"Lap {lap}, {index + 1}/{len(order)}: {empties} open on {share} "
                       f"core{'' if share == 1 else 's'}.", flush=True)
@@ -945,7 +1031,7 @@ def cycle(state: dict, cores: int) -> None:
                     except ValueError as error:
                         print(f"  Ignoring the saved record: {error}")
                 places[i] = [index, lap]
-                running[i] = Search(empties, share, limit, tries, start, False, True, (tried, spent))
+                running[i] = Search(empties, crew, teams[i], limit, tries, start, False, True, (tried, spent))
                 changed = True
         if changed:
             keep()
@@ -958,9 +1044,10 @@ def cycle(state: dict, cores: int) -> None:
 
     with keyboard() as stop_pressed:
         try:
-            run_searches(running, refill, stop_pressed, tick)
+            run_searches(crew, running, refill, stop_pressed, tick)
         finally:
             finished()
+            crew.close()
 
 
 def main() -> None:
@@ -1027,17 +1114,18 @@ def main() -> None:
                 start = start_from(order[0], code)
             except ValueError as error:
                 parser.error(f"{source}: {error}")
-        with keyboard() as stop_pressed:
-            empties: int = order[0]
-            given: bool = args.start is not None
-            while True:
-                print(f"{empties} open, {args.cores} cores. Q to stop, N for next.", flush=True)
-                search: Search = Search(empties, args.cores, args.time, args.tries, start, given, False)
-                stopped: bool = run_searches([search], lambda: None, stop_pressed, lambda: None)
-                if stopped or not search.skipped or empties == 81:
-                    shortener.finish()
-                    return
-                empties += 1            # N: carry on with one more open square
+        crew: Crew = Crew(args.cores)
+        empties: int = order[0]
+        given: bool = args.start is not None
+        running: list[Search | None] = [None]
+        search: Search | None = None
+
+        def refill() -> None:       # the first search, and another after each N
+            nonlocal search, empties, given, start
+            if running[0] or (search and (not search.skipped or empties == 81)):
+                return
+            if search:              # N: carry on with one more open square
+                empties += 1
                 given, start = False, []
                 record: list[str] | None = load_records().get(empties)
                 if record:
@@ -1045,7 +1133,17 @@ def main() -> None:
                         start = start_from(empties, record[2])
                     except ValueError as error:
                         print(f"Ignoring the saved record: {error}")
-                print()
+            show([])
+            print(f"\n{empties} open, {args.cores} cores. Q to stop, N for next.", flush=True)
+            search = running[0] = Search(empties, crew, crew.cores, args.time, args.tries, start, given, False)
+
+        try:
+            with keyboard() as stop_pressed:
+                run_searches(crew, running, refill, stop_pressed, lambda: None)
+        finally:
+            crew.close()
+        shortener.finish()
+        return
 
     if args.start is not None:
         parser.error("--start only works with a single number")

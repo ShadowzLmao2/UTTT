@@ -42,8 +42,8 @@ from typing import Any
 import rate_moves
 import solver as sg
 from game import FULL, Game, Move
-import find_hard_positions
-from find_hard_positions import keyboard
+import hardPos
+from hardPos import keyboard
 from build_solver import DATA
 
 FILE = os.path.join(DATA, "early_ai_weights.xz")
@@ -280,7 +280,7 @@ def train(args, pool, pressed, weights: Weights, games: int) -> None:
             games += 1
             since += 1
             if time.time() - reported >= 1:       # redrawn in place
-                find_hard_positions.show([
+                hardPos.show([
                     f"{games:,} games, {since / (time.time() - reported):.0f}/s. "
                     f"X {results[1]}, draw {results[0]}, O {results[-1]}. "
                     f"Guesses off by {sum(errors) / len(errors):.1f}%.", "Q to stop."])
@@ -294,7 +294,7 @@ def train(args, pool, pressed, weights: Weights, games: int) -> None:
         pass
     finally:
         save(weights, games)
-        find_hard_positions.show([])
+        hardPos.show([])
         print(f"Saved the weights after {games:,} games.")
     stats(args, pool, pressed, weights, games, "End")
 
