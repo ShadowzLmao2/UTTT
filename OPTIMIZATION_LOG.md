@@ -178,7 +178,7 @@ fewer positions and 11-16% SLOWER. Don't retry in pure Python.
 ## 2026-12-21: records keep a score (not a speed change)
 
 `records.txt` rows are now `open seconds code score` (old 3-column rows
-still load). Score = positions searched. `retest_records.py` saves the new time
+still load). Score = positions searched. `retest.py` saves the new time
 and overwrites the score with the current solver's count.
 
 ## 2026-12-21: weight tuning and timing (no code change)
@@ -218,7 +218,7 @@ which moves are searched or the answers. Speed gain is unmeasured.
 ### To check
 
     python test_solve.py
-    python retest_records.py
+    python retest.py
 
 Results must match brute force. If something is wrong, undo 1-5 one at a time.
 `table` and `killers` must only be changed in place (`clear`, slice assignment),
@@ -251,7 +251,7 @@ found were identical and it ran about 3.3x faster (29.5 s to 8.9 s, CPython,
 1 core). `legal_order()` is used by `--back` and `--fill`; the solver itself is
 unchanged.
 
-## 2026-12-26: weight training changes (train_weights.py)
+## 2026-12-26: weight training changes (train.py)
 
 - Rounds are 5000 positions (was 2000); test sets 300 (was 100).
 - Each round tests 100%, 50% and 25% of the change from weights.bin and uses the best.
@@ -261,7 +261,7 @@ unchanged.
 Only checked that it runs (two 300-position rounds, neither saved). Whether it
 saves more often is NOT measured. Before this: 560 rounds, 7 kept, 486 rejected.
 
-## 2026-12-26: cheaper testing in train_weights.py
+## 2026-12-26: cheaper testing in train.py
 
 All 3 step sizes are screened on a third of the test positions; only the best is
 tested on the rest (500 test solves a round instead of 900 with 300 tests).
@@ -276,12 +276,12 @@ None beat weights.bin, so the default range is unchanged.
 solve_game -> solver, fast_solve -> build_solver, analyze -> solve_position,
 main -> play_terminal, gui -> play_window, lookahead -> rate_moves,
 prove -> build_table, hardest_pos -> hardPos,
-retest -> retest_records, early_ai -> train_early_ai (all .py). Entries above
+retest -> retest, early_ai -> train_early_ai (all .py). Entries above
 use the old names. Data and text files keep their names.
 
 ## 2026-12-26: trainer output and explanation (no training change)
 
-train_weights.py: status line redraws in place, one table row per round.
+train.py: status line redraws in place, one table row per round.
 train_early_ai.py: same live status line; header and start message say how it
 works and what it saves. Both use show() from hardPos.py.
 

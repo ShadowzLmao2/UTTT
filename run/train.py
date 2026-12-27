@@ -1,9 +1,9 @@
 # Trains the C solver's move ordering into weights.bin. Needs gcc.
 #
-#     python train_weights.py
-#     python train_weights.py --hours 2
-#     python train_weights.py --hours 1 --seconds 90   times add up
-#     python train_weights.py --restart                forget bad changes
+#     python train.py
+#     python train.py --hours 2
+#     python train.py --hours 1 --seconds 90   times add up
+#     python train.py --restart                forget bad changes
 #
 # A move that works after others fail gains weight; the failed ones lose it.
 # Each round (5000 positions) tries all, half and a quarter of the change on test positions.

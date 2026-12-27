@@ -55,7 +55,7 @@ def add_slow(empties: int, seconds: float, code: str, cores: int = 1) -> bool:
 def code_of(game: Game) -> str:
     # Code of a position, or "".
     if sum(bin(m).count("1") for marks in game.marks for m in marks) != len(game.history):
-        from retest_records import shorten     # typed board: find moves
+        from retest import shorten     # typed board: find moves
         return shorten("", 10, game)[0]
     copied: Game = copy.deepcopy(game)
     moves: list[Move] = []

@@ -1,14 +1,14 @@
 # Re-solves records.txt, updating each time and score.
 #
-#     python retest_records.py                     all (Q/Ctrl+C stops)
-#     python retest_records.py 25 27 30
-#     python retest_records.py 9-20
-#     python retest_records.py 40-30
-#     python retest_records.py 9-20 30,35
-#     python retest_records.py --back      find harder records
-#     python retest_records.py --fill      improve outliers
-#     python retest_records.py --fill --time 300    per number (default 60)
-#     python retest_records.py --fill --tries 50    removal attempts
+#     python retest.py                     all (Q/Ctrl+C stops)
+#     python retest.py 25 27 30
+#     python retest.py 9-20
+#     python retest.py 40-30
+#     python retest.py 9-20 30,35
+#     python retest.py --back      find harder records
+#     python retest.py --fill      improve outliers
+#     python retest.py --fill --time 300    per number (default 60)
+#     python retest.py --fill --tries 50    removal attempts
 #
 # --back: where a record is slower than the next, undo one move every way and save new records.
 # --fill: for records scoring under a fuller one (or missing), remove marks from harder records,
@@ -73,7 +73,7 @@ def stop_on_q(pressed: Callable[[], bool], current: list) -> Callable[[], None]:
     return check_in
 
 
-def retest_records(only: list[int] | None = None) -> None:
+def retest(only: list[int] | None = None) -> None:
     # All records, or the listed counts, in order.
     records: dict[int, list[str]] = load_records()
     wanted: list[int] = list(dict.fromkeys(only)) if only else sorted(records)   # no repeats
@@ -471,9 +471,9 @@ def fill_outliers(only: list[int] | None = None, tries: int = 20, limit: float =
 
 # ---- Shorten codes (--shorten) ----
 #
-#     python retest_records.py --shorten CODE              Q shows best so far
-#     python retest_records.py --shorten                   all records, 60 s each
-#     python retest_records.py --shorten CODE --time 120
+#     python retest.py --shorten CODE              Q shows best so far
+#     python retest.py --shorten                   all records, 60 s each
+#     python retest.py --shorten CODE --time 120
 #
 # Only board digits can be saved, so look for a move order needing fewer.
 
@@ -713,7 +713,7 @@ def main() -> None:
     elif args.back:
         search_back(chosen)
     else:
-        retest_records(chosen)
+        retest(chosen)
 
 
 if __name__ == "__main__":

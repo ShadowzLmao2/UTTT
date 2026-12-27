@@ -629,7 +629,7 @@ class Shortener:
                 write_records(records)
                 announce(f"{empties} open: record shortened from {len(code)} to {len(shorter)} characters  {shorter}")
         if not self.job and self.waiting:
-            from retest_records import try_shorten     # avoids a circular import
+            from retest import try_shorten     # avoids a circular import
             if self.pool is None:
                 self.pool = multiprocessing.Pool(1, signal.signal, (signal.SIGINT, signal.SIG_IGN))
             self.current = self.waiting.popitem()

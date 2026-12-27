@@ -220,15 +220,15 @@ It is worked out from counts of the solver's work instead of a stopwatch, so it 
 ### Retest
 
 ```sh
-python run/retest_records.py                 # solve every record again
-python run/retest_records.py 25 27 30        # only these numbers of open squares
-python run/retest_records.py 9-20            # a range
-python run/retest_records.py 40-30           # a range backwards
-python run/retest_records.py 9-20 30,35      # ranges and numbers together
-python run/retest_records.py --back          # look for harder records
-python run/retest_records.py --back 9-28     # the same, for a range
-python run/retest_records.py --fill          # improve outlier records
-python run/retest_records.py --fill 20-35 --time 300   # a range, up to 300 s on each
+python run/retest.py                 # solve every record again
+python run/retest.py 25 27 30        # only these numbers of open squares
+python run/retest.py 9-20            # a range
+python run/retest.py 40-30           # a range backwards
+python run/retest.py 9-20 30,35      # ranges and numbers together
+python run/retest.py --back          # look for harder records
+python run/retest.py --back 9-28     # the same, for a range
+python run/retest.py --fill          # improve outlier records
+python run/retest.py --fill 20-35 --time 300   # a range, up to 300 s on each
 ```
 
 Retesting **overwrites** each record's time and score, even if the new time is shorter. Copy the records file first to keep the old values.
@@ -240,9 +240,9 @@ With `--fill`, an outlier is a record with a lower score than one with fewer ope
 ### Shorten codes
 
 ```sh
-python run/retest_records.py --shorten CODE               # find a shorter code for a position
-python run/retest_records.py --shorten                    # shorten all record codes
-python run/retest_records.py --shorten CODE --time 120    # search longer (default 60 s per code)
+python run/retest.py --shorten CODE               # find a shorter code for a position
+python run/retest.py --shorten                    # shorten all record codes
+python run/retest.py --shorten CODE --time 120    # search longer (default 60 s per code)
 ```
 
 ## Slowest positions
@@ -341,9 +341,9 @@ Possible positions after each turn. Positions that match after rotating, flippin
 | `run/solve_position.py` | Solve one position, and keep the slowest ones |
 | `run/rate_moves.py` | Rate moves a few turns ahead, and rate openings |
 | `run/build_table.py` | Build a table of best moves |
-| `run/hardPos.py`, `run/retest_records.py` | Records, and shortening their codes |
+| `run/hardPos.py`, `run/retest.py` | Records, and shortening their codes |
 | `run/benchmark.py` | Timing and correctness tests |
-| `run/train_weights.py`, `run/train_early_ai.py` | Training |
+| `run/train.py`, `run/train_early_ai.py` | Training |
 | `core/config.py` | Settings |
 | `OPTIMIZATION_LOG.md` | Notes on past speed changes |
 
