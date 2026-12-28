@@ -137,9 +137,17 @@ static void init_tables(void) {
 #endif
 }
 
-#define KEY_MASK ((1ULL << 40) - 1)
-#define USED (1ULL << 40)
-#define DEPTH(c) ((int)((c) >> 52))
+#define KEY_MASK ((1ULL << 40) - 1)     // shorten's dead ends
+// A table entry's data: 32 fingerprint bits, 14 bits of generation, then low, high,
+// move + 1 and depth. Only entries of the current generation count, so starting a
+// new solve needs no wiping.
+#define GEN_ONE (1ULL << 32)
+#define GEN_MASK (0x3FFFULL << 32)
+#define TAG_MASK (GEN_MASK | 0xFFFFFFFFULL)
+#define DEPTH(c) ((int)((c) >> 57))
+static u64 generation = GEN_ONE;          // never 0, so empty entries don't match
+static inline u64 tag_of(Print f) { return (f.extra & 0xFFFFFFFFULL) | generation; }
+static inline int live(u64 data) { return (data & GEN_MASK) == generation; }
 
 // Fingerprint of a key; h also picks the bucket.
 static inline Print fingerprint(u64 a, u64 b, u64 c) {
@@ -165,17 +173,17 @@ static inline void put_entry(Entry *e, Entry n) {
     SAVE(e->data, n.data);
 }
 static inline int same(Entry x, Print f) {
-    return x.check == f.h && (x.data & USED) && (x.data & KEY_MASK) == f.extra;
+    return x.check == f.h && (x.data & TAG_MASK) == tag_of(f);
 }
 
 static inline void store(Entry *e, Print f, int low, int high, int move, int depth) {
-    Entry n = {f.h, f.extra | USED | (u64)(low + 1) << 41 | (u64)(high + 1) << 43
-                    | (u64)(move + 1) << 45 | (u64)depth << 52};
+    Entry n = {f.h, tag_of(f) | (u64)(low + 1) << 46 | (u64)(high + 1) << 48
+                    | (u64)(move + 1) << 50 | (u64)depth << 57};
     Entry x = get_entry(&e[0]), y = get_entry(&e[1]);
     if (same(x, f)) put_entry(&e[0], n);
     else if (same(y, f)) put_entry(&e[1], n);
     // slot 0 keeps the bigger subtree
-    else if (!(x.data & USED) || depth <= DEPTH(x.data)) { put_entry(&e[1], x); put_entry(&e[0], n); }
+    else if (!live(x.data) || depth <= DEPTH(x.data)) { put_entry(&e[1], x); put_entry(&e[0], n); }
     else put_entry(&e[1], n);
 }
 
@@ -224,7 +232,7 @@ static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int my_wo
     Entry *e = bucket(f.h, depth);
     for (int i = 0; i < 2; i++) {
         Entry x = get_entry(&e[i]);
-        if (same(x, f)) return -((int)(x.data >> 43 & 3) - 1) >= beta;
+        if (same(x, f)) return -((int)(x.data >> 48 & 3) - 1) >= beta;
     }
     return 0;
 }
@@ -267,9 +275,9 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
         }
     }
     if (found) {
-        low = (int)(found >> 41 & 3) - 1;
-        high = (int)(found >> 43 & 3) - 1;
-        first = (int)(found >> 45 & 127) - 1;
+        low = (int)(found >> 46 & 3) - 1;
+        high = (int)(found >> 48 & 3) - 1;
+        first = (int)(found >> 50 & 127) - 1;
         if (root_move) *root_move = first;
         if (low >= beta || low == high) return low;
         if (high <= alpha) return high;
@@ -434,10 +442,14 @@ EXPORT int uttt_init(u64 entries) {
     return table != NULL;
 }
 
+// Forget every position: move to a new generation, wiping only when they run out.
 EXPORT void uttt_clear(void) {
-    memset(small_table, 0, sizeof small_table);
-    // fresh memory beats zeroing
-    if (!new_table(buckets) && table) memset(table, 0, buckets * 2 * sizeof *table);
+    generation += GEN_ONE;
+    if (generation > GEN_MASK) {
+        memset(small_table, 0, sizeof small_table);
+        if (table) memset(table, 0, buckets * 2 * sizeof *table);
+        generation = GEN_ONE;
+    }
 }
 
 EXPORT void uttt_abort(int on) {
