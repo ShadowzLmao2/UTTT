@@ -2,7 +2,31 @@
 
 Notes for later changes to the solver. Newest first.
 
-## To do (listed 2026-12-27, nothing here done yet)
+## 2026-12-28: what was done from the list below
+
+Done (measured on Claude's 2-core Linux machine):
+- 1, 2: tables are tagged, not wiped. Quick positions are fast again. 3 is no
+  longer needed for speed (it would only save memory).
+- 4, 5: `import solver` 91 ms to about 30 ms.
+- 6, 7, 8: plain worker processes, positions in batches. 20,000 positions at 20
+  open: about 11 s to 6.5 s; main process CPU 7.9 s to 2.1 s. Slow positions are
+  unchanged.
+- 17: progress saves compress on another thread (182,000 entries: blocked
+  0.51 s before, 0.07 s now).
+- 18: partly. Listing a game's moves no longer copies the game (it cost about
+  3 ms per redraw on a 60-move game).
+- 22: `retest.py --cores N`. 5-31 open: 15.8 s to 8.4 s with 2 cores.
+
+Tried or checked, not worth it:
+- 12: training the build on more positions gained 0-3%, about the noise. Clang
+  was not tried.
+- 15: the callback costs about 2 us of a 22 us solve at 10 open.
+- 19: text is only redrawn on input or new results.
+- 20: only matters if `github_evaluations` is set in `config.py`.
+
+Still open: 9, 10, 11, 13, 14 (needs your training), 16, 21, 23 (your choice).
+
+## To do (listed 2026-12-27)
 
 "Measured" figures come from Claude's Linux machine. The rest are ideas with no
 measured gain.
