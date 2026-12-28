@@ -29,6 +29,7 @@ sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "
 import sys
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import multiprocessing
@@ -37,6 +38,7 @@ import random
 import shutil
 import signal
 import time
+from collections import deque
 from contextlib import contextmanager
 from collections.abc import Callable, Iterator, MutableSequence
 from multiprocessing.pool import AsyncResult, Pool
@@ -58,6 +60,8 @@ EXPLORE: float = 0.2         # share picked blindly
 LEARN_FIRST: int = 40        # results before guessing
 QUEUE_SECONDS: float = 0.1   # work kept waiting per core
 QUEUE_MOST: int = 500        # most waiting per core
+BATCH: int = 16              # positions sent to a core at a time
+SEND_EVERY: float = 0.02     # seconds a core holds back results
 IDLE_SHOWN: float = 1.0      # idle this long shows as waiting
 RECORDS: str = os.path.join(TEXT, "records.txt")
 SECOND: str = os.path.join(os.path.dirname(RECORDS), "second_records.txt")
@@ -84,13 +88,13 @@ def load_searched(empties: int) -> set[bytes]:
     return {data[i:i + 8] for i in range(0, len(data) - len(data) % 8, 8)}
 
 
-def add_searched(empties: int, key: tuple[int, ...]) -> None:
+def add_searched(empties: int, ids: list[bytes]) -> None:
     os.makedirs(SEARCHED, exist_ok=True)
     with open(searched_file(empties), "ab") as file:
         cut: int = file.tell() % 8      # partial write
         if cut:
             file.truncate(file.tell() - cut)
-        file.write(position_id(key))
+        file.write(b"".join(ids))
 
 
 def replay(moves: list[Move]) -> Game:
@@ -196,27 +200,26 @@ def repeat_key(game: Game) -> tuple[int, ...]:
 
 
 def choose(rng: random.Random, empties: int, parents: list[list[Move]], model: Model,
-           seen: set[bytes]) -> tuple[tuple[list[Move], tuple[int, ...]] | None, int]:
-    # Best of several candidates: ((moves, key), wasted tries).
+           seen: set[bytes]) -> tuple[tuple[list[Move], tuple[int, ...], list] | None, int]:
+    # Best of several candidates: ((moves, key, features), wasted tries).
     blind: bool = model.count < LEARN_FIRST or rng.random() < EXPLORE
     tries: int = 1 if blind else SAMPLE
     if sg.fast_candidates:
         new = [c for c in sg.fast_candidates(rng, empties, parents, FRESH, tries) if position_id(c[1]) not in seen]
         if not new:
             return None, tries
-        moves, key, _ = max(new, key=lambda option: model.guess(option[2]))
-        return (moves.unpack(), key), 0
-    options: list[tuple[list[Move], tuple[int, ...], Game]] = []
+        moves, key, facts = max(new, key=lambda option: model.guess(option[2]))
+        return (moves.unpack(), key, facts), 0
+    options: list[tuple[list[Move], tuple[int, ...], list]] = []
     for _ in range(tries):
         found: tuple[list[Move], Game] | None = candidate(rng, empties, parents)
         if found is not None:
             key = repeat_key(found[1])
             if position_id(key) not in seen:
-                options.append((found[0], key, found[1]))
+                options.append((found[0], key, features(found[1])))
     if not options:
         return None, tries
-    best = max(options, key=lambda option: model.guess(features(option[2])))
-    return (best[0], best[1]), 0
+    return max(options, key=lambda option: model.guess(option[2])), 0
 
 
 def moves_of(code: str) -> list[Move]:
@@ -269,6 +272,7 @@ def report_check_in() -> None:
     if now - reported >= 0.2:
         reported = now
         progress[slot + 1], progress[slot + 2] = share_done()
+        send_results()      # don't sit on them during a long position
 
 
 def start_worker(shared, flags) -> None:
@@ -407,6 +411,39 @@ def measure(moves: list[Move]) -> tuple[list[Move], float, int]:
 def solve_queued(number: int, moves: list[Move]) -> tuple[list[Move], float, int] | None:
     # Runs in a worker. None if that search has moved on, so nothing new starts for it.
     return None if dead[number % len(dead)] == number else measure(moves)
+
+
+outbox: "multiprocessing.Queue | None" = None     # where a core's worker sends its results
+results: list = []      # (job, answer) not sent yet
+sent: float = 0.0       # when results were last sent
+
+
+def send_results() -> None:
+    global results, sent
+    if results and outbox:
+        outbox.put(results)
+        results = []
+    sent = time.monotonic()
+
+
+def core_worker(inbox, answers, shared, flags) -> None:
+    # A core's process: solve what it is sent, in order, and send back (seconds, score),
+    # None for a position it skipped, or the error.
+    global outbox
+    outbox = answers
+    start_worker(shared, flags)
+    waiting: deque[tuple[int, int, list[Move]]] = deque()
+    while True:
+        if not waiting or not inbox.empty():
+            waiting.extend(inbox.get())     # sleeps here when there is nothing to do
+        job, number, moves = waiting.popleft()
+        try:
+            found: tuple[list[Move], float, int] | None = solve_queued(number, moves)
+            results.append((job, found and found[1:]))
+        except Exception as error:
+            results.append((job, error))
+        if not waiting or time.monotonic() - sent >= SEND_EVERY:
+            send_results()
 
 
 def load_records(path: str = RECORDS) -> dict[int, list[str]]:
@@ -665,38 +702,63 @@ def start_from(empties: int, code: str) -> list[Move]:
     return start
 
 
+job_numbers = itertools.count()
+
+
 class Core:
     # One worker process. It stays from one number to the next, so a new search can
     # use the other cores while this one finishes what it was solving.
     def __init__(self, number: int, flags) -> None:
         self.number, self.flags = number, flags
-        self.jobs: list[tuple[AsyncResult, "Search"]] = []
+        self.jobs: dict[int, "Search"] = {}     # given to it and not answered, oldest first
+        self.unsent: list[tuple[int, int, list[Move]]] = []
         self.start()
 
     def start(self) -> None:
         self.shared = multiprocessing.Array("d", 3, lock=False)
-        self.pool = multiprocessing.Pool(1, start_worker, (self.shared, self.flags))
+        self.inbox: multiprocessing.Queue = multiprocessing.Queue()
+        self.outbox: multiprocessing.Queue = multiprocessing.Queue()
+        self.process = multiprocessing.Process(
+            target=core_worker, args=(self.inbox, self.outbox, self.shared, self.flags), daemon=True)
+        self.process.start()
 
-    def submit(self, search: "Search", moves: list[Move]) -> None:
-        job: AsyncResult = self.pool.apply_async(solve_queued, (search.number, moves))
-        self.jobs.append((job, search))
-        search.jobs.append(job)
+    def submit(self, search: "Search", moves: list[Move], key: tuple[int, ...], facts: list) -> None:
+        job: int = next(job_numbers)
+        self.jobs[job] = search
+        search.jobs[job] = (moves, key, facts)
+        self.unsent.append((job, search.number, moves))
+        if len(self.unsent) >= BATCH:
+            self.send()
 
-    def prune(self) -> None:
-        self.jobs = [(job, search) for job, search in self.jobs if not job.ready()]
+    def send(self) -> None:
+        if self.unsent:
+            self.inbox.put(self.unsent)
+            self.unsent = []
+
+    def receive(self) -> None:
+        # Pass the answers that have arrived to their searches.
+        while not self.outbox.empty():
+            for job, answer in self.outbox.get():
+                if isinstance(answer, Exception):
+                    raise answer
+                self.jobs.pop(job).answers.append((job, answer))
+        if self.jobs and not self.process.is_alive() and self.outbox.empty():
+            raise RuntimeError(f"core {self.number} stopped working")
 
     def restart(self) -> None:
         # Drop whatever it is solving.
         self.close()
-        for job, search in self.jobs:
-            if job in search.jobs:
-                search.jobs.remove(job)
-        self.jobs = []
+        for job, search in self.jobs.items():
+            search.jobs.pop(job, None)
+        self.jobs, self.unsent = {}, []
         self.start()
 
     def close(self) -> None:
-        self.pool.terminate()
-        self.pool.join()
+        self.process.terminate()
+        self.process.join()
+        for queue in (self.inbox, self.outbox):
+            queue.cancel_join_thread()
+            queue.close()
 
 
 class Crew:
@@ -729,7 +791,8 @@ class Search:
         self.best: list[tuple[float, list[Move], int]] = []    # (seconds, moves, score), best first
         self.seen: set[bytes] = load_searched(empties)    # solved in earlier runs
         self.model: Model = Model()
-        self.jobs: list[AsyncResult] = []
+        self.jobs: dict[int, tuple[list[Move], tuple[int, ...], list]] = {}    # not answered yet
+        self.answers: list[tuple[int, tuple[float, int] | None]] = []        # to be collected
         self.tried: int = 0
         self.skipped: bool = False       # N was pressed
         self.misses: int = 0             # tries since the last new position
@@ -757,8 +820,11 @@ class Search:
         self.end: float = float("inf") if time_limit is None else self.began + time_limit - earlier[1]
         self.time_limit: float | None = time_limit
         if given:  # solve this one first, so it can be built on
-            self.seen.add(position_id(repeat_key(replay(start))))
-            cores[0].submit(self, start)
+            game: Game = replay(start)
+            key: tuple[int, ...] = repeat_key(game)
+            self.seen.add(position_id(key))
+            cores[0].submit(self, start, key, features(game))
+            cores[0].send()
 
     def totals(self) -> tuple[int, float]:
         # (tried, seconds) over all runs.
@@ -771,17 +837,17 @@ class Search:
         self.flags[self.number % len(self.flags)] = self.number
 
     def collect(self) -> None:
-        for job in [j for j in self.jobs if j.ready()]:
-            self.jobs.remove(job)
-            result = job.get()
-            if result is None:      # it never started
+        answers, self.answers = self.answers, []
+        solved: list[bytes] = []
+        for job, answer in answers:
+            moves, key, facts = self.jobs.pop(job)
+            if answer is None:      # it never started
                 continue
-            moves, seconds, score = result
+            seconds, score = answer
             self.tried += 1
             self.finished.append(seconds)
-            game: Game = replay(moves)
-            add_searched(self.empties, repeat_key(game))    # at once, in case of a crash
-            self.model.learn(features(game), score)
+            solved.append(position_id(key))
+            self.model.learn(facts, score)
             if not self.best or score > self.best[0][2]:
                 announce(f"{self.empties} open: {describe(seconds, score)}  {sg.encode(Game(), moves)}")
             self.best.append((seconds, moves, score))
@@ -791,6 +857,8 @@ class Search:
                 code: str = sg.encode(Game(), moves)
                 if save_record(self.empties, seconds, code, score):
                     shortener.add(self.empties, code)
+        if solved:
+            add_searched(self.empties, solved)      # at once, in case of a crash
 
     def save(self) -> None:
         # Add progress since last save.
@@ -823,7 +891,7 @@ class Search:
             if len(core.jobs) >= depth or (
                     self.tries is not None and self.tried + len(self.jobs) >= self.tries):
                 break
-            found: tuple[list[Move], tuple[int, ...]] | None
+            found: tuple[list[Move], tuple[int, ...], list] | None
             wasted: int
             found, wasted = choose(self.rng, self.empties, parents, self.model, self.seen)
             if found is None:
@@ -833,7 +901,9 @@ class Search:
                 continue
             self.misses = 0
             self.seen.add(position_id(found[1]))
-            core.submit(self, found[0])
+            core.submit(self, *found)
+        for each_core in free:
+            each_core.send()
 
     def step(self) -> None:
         self.collect()
@@ -849,7 +919,8 @@ class Search:
 
     def free(self) -> list[Core]:
         # Its cores that aren't still solving something from an earlier number.
-        return [core for core in self.cores if all(search is self for _, search in core.jobs)]
+        # (a core's jobs are oldest first, so the first one tells)
+        return [core for core in self.cores if next(iter(core.jobs.values()), self) is self]
 
     def over(self) -> bool:
         # True once it has nothing more to hand out, though cores may still be on it.
@@ -864,15 +935,15 @@ class Search:
             left: str = eta(self.tried, self.tries, self.finished, len(self.cores), self.end - now)
             status = f"{left}, {self.tried:,}/{self.tries:,} tried."
         if self.time_limit is not None:      # a bar for the time used up
-            used: float = min(1.0, (self.earlier[1] + now - self.began) / self.time_limit)
+            used: float = max(0.0, min(1.0, (self.earlier[1] + now - self.began) / self.time_limit))
             filled: int = int(used * 20)
             status = f"time [{'#' * filled}{'-' * (20 - filled)}] {used:4.0%}  {status}"
         name: str = f"{self.empties:>2} open"
         lines: list[str] = [f"{self.empties} open"] if alone else []
         for core in self.cores:
             what: str = core_bar(core.shared)
-            old: Search | None = next((search for _, search in core.jobs if search is not self), None)
-            if old:
+            old: Search = next(iter(core.jobs.values()), self)
+            if old is not self:
                 what = f"finishing {old.empties} open  {what}"
             lines.append(("" if alone else f"{name}, ") + f"core {core.number:>2}: {what}")
         return lines + [status if alone else f"{name}: {status}"]
@@ -913,7 +984,7 @@ def run_searches(crew: Crew, running: list[Search | None], refill: Callable[[], 
     try:
         while True:
             for core in crew.cores:
-                core.prune()
+                core.receive()
             refill()
             active: list[Search] = [search for search in running if search]
             if not active and not finishing:
@@ -929,7 +1000,7 @@ def run_searches(crew: Crew, running: list[Search | None], refill: Callable[[], 
             if skip_wanted:     # drop what earlier searches are still solving
                 skip_wanted = False
                 for core in crew.cores:
-                    if any(search in finishing for _, search in core.jobs):
+                    if any(search in finishing for search in core.jobs.values()):
                         core.restart()
             tick()
             if time.monotonic() - saved >= 5:       # in case the window is closed
@@ -957,7 +1028,7 @@ def run_searches(crew: Crew, running: list[Search | None], refill: Callable[[], 
                 shown: list[Search] = [search for search in running if search]
                 lines: list[str] = [line for search in shown for line in search.lines(len(shown) == 1)]
                 if not shown:       # nothing left to start: show who is still busy
-                    lines = [f"core {core.number:>2}: finishing {core.jobs[0][1].empties} open  {core_bar(core.shared)}"
+                    lines = [f"core {core.number:>2}: finishing {next(iter(core.jobs.values())).empties} open  {core_bar(core.shared)}"
                              for core in crew.cores if core.jobs]
                 if lines:
                     show(lines + ["Q to stop, N for the next number, S to drop positions left over."])
