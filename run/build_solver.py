@@ -133,7 +133,7 @@ def install(sg) -> None:
     weights = load_weights()
     if weights is not None:
         if hasattr(lib, "uttt_set_weights"):
-            lib.uttt_set_weights((ctypes.c_int16 * WEIGHT_COUNT)(*weights), WEIGHT_COUNT)
+            lib.uttt_set_weights((ctypes.c_int16 * WEIGHT_COUNT).from_buffer(weights), WEIGHT_COUNT)
         else:
             print("Run python build_solver.py to use the learned weights.", file=sys.stderr)
     lib.uttt_init.argtypes = [u64]

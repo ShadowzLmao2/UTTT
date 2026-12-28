@@ -49,12 +49,10 @@ def _build_twos() -> list[int]:
     return twos
 
 
-TWOS: list[int] = _build_twos()
-
-
 def _build_moves() -> list[tuple[tuple[int, int, bool], ...]]:
     # MOVES[mine << 9 | used]: (cell, score, closes) per free square. Score counts wins and
     # twos; closes means the board is won or filled.
+    twos: list[int] = _build_twos()
     moves: list[tuple[tuple[int, int, bool], ...]] = [()] * (512 * 512)
     shared: dict[tuple[int, int, bool], tuple[int, int, bool]] = {}
     for mine in range(512):
@@ -67,7 +65,7 @@ def _build_moves() -> list[tuple[tuple[int, int, bool], ...]]:
             entries: list[tuple[int, int, bool]] = []
             for c in BITS[511 & ~used]:
                 won: int = COMPLETES[mine] >> c & 1
-                score: int = 200 * won + 40 * (TWOS[index] >> c & 1)
+                score: int = 200 * won + 40 * (twos[index] >> c & 1)
                 move = (c, score, bool(won) or used | 1 << c == 511)
                 entries.append(shared.setdefault(move, move))
             moves[index] = tuple(entries)
@@ -77,7 +75,7 @@ def _build_moves() -> list[tuple[tuple[int, int, bool], ...]]:
     return moves
 
 
-MOVES: list[tuple[tuple[int, int, bool], ...]] = _build_moves()
+MOVES: list[tuple[tuple[int, int, bool], ...]] = []    # filled below if there is no C library
 # all squares of a set of boards
 SQUARES: tuple[int, ...] = tuple(sum(FULL << 9 * b for b in BITS[m]) for m in range(512))
 # shared entry tuples, to save memory
@@ -488,6 +486,8 @@ fast_lookwindow: Callable[..., int] | None = None   # exact only inside a window
 fast_think: "Callable | None" = None      # computer player: rate_moves.best_move()
 think_value: int = 0      # last fast_think() rating
 build_solver.install(sys.modules[__name__])
+if shared is None:      # only the Python search() needs these, and they take a while
+    MOVES.extend(_build_moves())
 
 
 # ---- Multi-core solving ----
