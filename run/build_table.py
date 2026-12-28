@@ -15,6 +15,7 @@ import argparse
 import lzma
 import os
 import pickle
+import threading
 import time
 from itertools import islice
 
@@ -161,13 +162,30 @@ def lookup(game: Game) -> Move | None:
     return INVERSE[s][board], INVERSE[s][cell]
 
 
-def save() -> None:
-    global saved_at
-    write_positions(BOOK, [(code * 81 + move).to_bytes(SIZE, "little") for code, move in book.items()])
+writer: threading.Thread | None = None      # the save being written
+
+
+def write(records: list[bytes], pickled: bytes) -> None:
+    write_positions(BOOK, records)
     with lzma.open(PROGRESS + ".tmp", "wb", preset=1) as file:
-        pickle.dump(table, file)
+        file.write(pickled)
     os.replace(PROGRESS + ".tmp", PROGRESS)
+
+
+def save(wait: bool = True) -> None:
+    # Copy now; unless waited for, compress on another thread so the search goes on.
+    global saved_at, writer
     saved_at = time.monotonic()
+    if writer:
+        writer.join()       # one at a time
+        writer = None
+    copy: tuple[list[bytes], bytes] = (
+        [(code * 81 + move).to_bytes(SIZE, "little") for code, move in book.items()], pickle.dumps(table))
+    if wait:
+        write(*copy)
+    else:
+        writer = threading.Thread(target=write, args=copy)
+        writer.start()
 
 
 def load() -> None:
@@ -261,7 +279,7 @@ def run(game: Game, leaf: int) -> None:
                 print(f"\r{now - started:,.0f} s  {solved_leaves:,} endgames solved  {len(book):,} moves stored ",
                       end="", flush=True)
             if now - saved_at >= SAVE_EVERY:
-                save()
+                save(wait=False)
 
         sg.check_in = check_in
         try:
