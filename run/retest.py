@@ -5,6 +5,7 @@
 #     python retest.py 9-20
 #     python retest.py 40-30
 #     python retest.py 9-20 30,35
+#     python retest.py --cores 8  that many at once (times read a little high)
 #     python retest.py --back      find harder records
 #     python retest.py --fill      improve outliers
 #     python retest.py --fill --time 300    per number (default 60)
@@ -20,13 +21,14 @@ import sys
 import argparse
 import itertools
 import random
+import signal
 import time
 from collections.abc import Callable, Iterator
 
 import solver as sg
 from solve_position import from_moves
 from game import FULL, WINS, Game
-from hardPos import (candidate, keyboard, load_records, measure, moves_of, parse_order, repeat_key,
+from hardPos import (candidate, factor, keyboard, load_records, measure, moves_of, parse_order, repeat_key,
                          save_record, share_done, timing, write_records)
 import multiprocessing
 import os
@@ -73,7 +75,55 @@ def stop_on_q(pressed: Callable[[], bool], current: list) -> Callable[[], None]:
     return check_in
 
 
-def retest(only: list[int] | None = None) -> None:
+def solve_record(job: tuple[int, str]) -> tuple[int, float, int, str]:
+    # Runs in a worker: (open squares, seconds, score, what was wrong with the code).
+    number, code = job
+    try:
+        _, seconds, score = measure(moves_of(code))
+    except ValueError as error:
+        return number, 0.0, 0, str(error)
+    return number, seconds, score, ""
+
+
+def one_by_one(jobs: list[tuple[int, str]], pressed: Callable[[], bool]) -> Iterator[tuple[int, float, int, str]]:
+    # Solve here, with a bar for the current record.
+    plain: Callable[[], None] = sg.check_in
+    current: list = [0, len(jobs), 0, 0.0]
+    sg.check_in = stop_on_q(pressed, current)
+    try:
+        for at, job in enumerate(jobs, 1):
+            if pressed():
+                raise Quit
+            current[:] = [at, len(jobs), job[0], time.monotonic()]
+            answer: tuple[int, float, int, str] = solve_record(job)
+            show_bar("")
+            yield answer
+    finally:
+        sg.check_in = plain
+
+
+def at_once(jobs: list[tuple[int, str]], cores: int,
+            pressed: Callable[[], bool]) -> Iterator[tuple[int, float, int, str]]:
+    # Several at a time; they come in as they finish.
+    factor()        # measure the speed once, here, not in every worker
+    with multiprocessing.Pool(cores, signal.signal, (signal.SIGINT, signal.SIG_IGN)) as pool:
+        answers = pool.imap_unordered(solve_record, jobs)
+        for done in range(len(jobs)):
+            began: float = time.monotonic()
+            while True:
+                if pressed():
+                    raise Quit
+                show_bar(f"{done}/{len(jobs)} records done, {cores} at once, {time.monotonic() - began:.0f} s")
+                try:
+                    answer: tuple[int, float, int, str] = answers.next(timeout=0.1)
+                    break
+                except multiprocessing.TimeoutError:
+                    pass
+            show_bar("")
+            yield answer
+
+
+def retest(only: list[int] | None = None, cores: int = 1) -> None:
     # All records, or the listed counts, in order.
     records: dict[int, list[str]] = load_records()
     wanted: list[int] = list(dict.fromkeys(only)) if only else sorted(records)   # no repeats
@@ -87,26 +137,17 @@ def retest(only: list[int] | None = None) -> None:
 
     print("Press Q to stop.")
     print("open    saved s      now s   difference   change    score (us)", flush=True)
-    plain_check_in: Callable[[], None] = sg.check_in
+    jobs: list[tuple[int, str]] = [(number, records[number][2]) for number in numbers]
     saved_total: float = 0.0
     now_total: float = 0.0
     try:
         with keyboard() as pressed:
-            current: list = [0, len(numbers), 0, 0.0]
-            sg.check_in = stop_on_q(pressed, current)
-            for at, number in enumerate(numbers, 1):
-                if pressed():
-                    raise Quit
-                saved: float = float(records[number][1])
-                current[:] = [at, len(numbers), number, time.monotonic()]
-                try:
-                    seconds: float
-                    score: int
-                    _, seconds, score = measure(moves_of(records[number][2]))
-                    show_bar("")
-                except ValueError as error:
-                    print(f"{number:>4}  bad code: {error}")
+            for number, seconds, score, problem in (
+                    at_once(jobs, cores, pressed) if cores > 1 else one_by_one(jobs, pressed)):
+                if problem:
+                    print(f"{number:>4}  bad code: {problem}")
                     continue
+                saved: float = float(records[number][1])
                 saved_total += saved
                 now_total += seconds
                 change: str = f"{(seconds - saved) / saved:+.0%}" if saved else "n/a"
@@ -120,8 +161,6 @@ def retest(only: list[int] | None = None) -> None:
     except (Quit, KeyboardInterrupt):
         show_bar("")
         print("\nStopped early.")
-    finally:
-        sg.check_in = plain_check_in
 
     if saved_total:
         print(f" all  {saved_total:>9.3f}  {now_total:>9.3f}  {now_total - saved_total:>+11.3f}"
@@ -703,6 +742,7 @@ def main() -> None:
     parser.add_argument("--fill", action="store_true", help="improve outliers by removing X's and O's")
     parser.add_argument("--tries", type=int, default=20, help="positions to solve for each outlier (with --fill)")
     parser.add_argument("--time", type=float, default=60, help="seconds to spend on each outlier (with --fill)")
+    parser.add_argument("--cores", type=int, default=1, help="records to solve at once (plain retest only)")
     args = parser.parse_args()
     try:
         chosen: list[int] | None = parse_order(",".join(args.numbers)) if args.numbers else None
@@ -713,7 +753,7 @@ def main() -> None:
     elif args.back:
         search_back(chosen)
     else:
-        retest(chosen)
+        retest(chosen, max(1, args.cores))
 
 
 if __name__ == "__main__":

@@ -652,11 +652,14 @@ record: list[Move] = []     # whole line, incl. later moves
 
 
 def moves_of_game(game: Game) -> list[Move]:
+    # Read off the undo entries, without copying the game: every redraw needs this.
+    marks: list[list[int]] = [game.marks[0][:], game.marks[1][:]]
+    player: int = game.player
     moves: list[Move] = []
-    old: Game = copy.deepcopy(game)
-    while old.history:
-        old, move = last_move(old)
-        moves.append(move)
+    for board, before, *_ in reversed(game.history):
+        player = 1 - player
+        moves.append((board, (marks[player][board] ^ before).bit_length() - 1))
+        marks[player][board] = before
     return moves[::-1]
 
 
