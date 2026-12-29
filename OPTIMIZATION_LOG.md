@@ -44,6 +44,23 @@ in one run, 118 against 115 s in the other). Not yet timed on more cores.
 - LOOK_AHEAD 71: about 9% fewer positions, but not faster.
 - SPLIT 63 or 71, and a main table 4 times bigger (up to 35 open): no change.
 
+## 2026-12-29: better splitting across cores (solver.py), kept
+
+Half the cores share the replies of the likeliest move; the others each take one
+later move whole, which wastes nothing when the position is lost. Replaces the
+helper threads (`helper_threads` is gone). Single-core times are unchanged.
+Measured on a 2-core machine, so 4 and 8 threads shared 2 cores:
+
+| position | 4 threads, before / after | 8 threads, before / after |
+|---|---|---|
+| slowest 35 open (lost) | 83 s / 54 s | 110 s / 66 s |
+| second 35 open (lost) | 27 s / 24 s | 39 s / 26 s |
+
+Not always faster: a 34 open draw went 3 s to 10 s and a lost 36 open 68 s to
+79 s on 4 threads. Answers matched the single-core solver on 1,200 positions.
+On real 4 and 8 cores the slowest 35 should take about 27 s and 17 s
+(half and a quarter of the measured times); not measured.
+
 ## To do (listed 2026-12-27)
 
 "Measured" figures come from Claude's Linux machine. The rest are ideas with no

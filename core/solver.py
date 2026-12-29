@@ -492,7 +492,6 @@ if shared is None:      # only the Python search() needs these, and they take a 
 
 # ---- Multi-core solving ----
 # Cores try different replies: threads sharing a table with the C library, else processes.
-import config
 import copy
 import multiprocessing
 import os
@@ -610,6 +609,13 @@ def solve_parallel(game: Game, cores: int = DEFAULT_CORES) -> tuple[int, Move]:
         kept: list[Move] = sg.unique_moves(game)    # skip rotated and mirrored copies
         moves = [move for move in moves if move in kept]
 
+    if sg.shared:
+        for goal in (1, 0):     # win first, then draw
+            found: Move | None = _split(game, moves, goal, cores)
+            if found:
+                return goal, found
+        return -1, moves[0]
+
     for goal in (1, 0):     # win first, then draw
         for move in moves:
             game.play(*move)
@@ -622,63 +628,102 @@ def solve_parallel(game: Game, cores: int = DEFAULT_CORES) -> tuple[int, Move]:
     return -1, moves[0]
 
 
-def _on_threads(positions: list[Game], goal: int, cores: int) -> bool:
-    # True if all reach the goal. Spare threads try other moves of the unfinished ones:
-    # one that works settles it, and one that fails is remembered in the shared table.
-    assert sg.shared        # C library only
-    _, work, abort, _ = sg.shared
-    helpers: bool = config.helper_threads
-    waiting: list[Game] = list(positions)
-    unsettled: dict[int, tuple[Game, list[Move], list[threading.Event]]] = {}  # started
-    running: dict[Future, tuple[int, bool, threading.Event]] = {}   # job, helper?, stop
-    started: int = 0
+class _Line:
+    # One of our moves while it is being checked: the position after it and the replies left.
+    def __init__(self, move: Move, after: Game, replies: list[Game]) -> None:
+        self.move, self.after = move, after
+        self.waiting: list[Game] = replies
+        self.left: int = len(replies)
+        self.stops: list[threading.Event] = []
+        self.whole: bool = False        # a core has taken it whole
 
+
+def _split(game: Game, moves: list[Move], goal: int, cores: int) -> Move | None:
+    # A move that reaches the goal, or None. C library only.
+    # Half the cores share the replies of the likeliest move, which all need answering if it
+    # works. The others each take a later move whole, which wastes nothing when none work.
+    assert sg.shared
+    _, work, abort, _ = sg.shared
+    lines: list[_Line] = []
+    for move in moves:
+        game.play(*move)
+        try:
+            if game.over:
+                if goal == 0 or game.winner is not None:
+                    return move
+                continue
+            replies: list[Game] = []
+            for reply in _ordered(game):
+                game.play(*reply)
+                lost: bool = game.winner is not None or (game.over and goal > 0)
+                if not lost and not game.over:
+                    replies.append(copy.deepcopy(game))
+                game.undo()
+                if lost:
+                    break
+            else:
+                if not replies:
+                    return move
+                lines.append(_Line(move, copy.deepcopy(game), replies))
+        finally:
+            game.undo()
+
+    running: dict[Future, tuple[_Line, bool, threading.Event]] = {}    # line, whole?, stop
+    share: int = cores - cores // 2
     with ThreadPoolExecutor(cores) as threads:
-        def submit(job: int, position: Game, target: int, helper: bool) -> None:
+        def submit(line: _Line, position: Game, whole: bool) -> None:
             stop = threading.Event()
-            unsettled[job][2].append(stop)
-            running[threads.submit(work, position, target, stop)] = job, helper, stop
+            line.stops.append(stop)
+            running[threads.submit(work, position, 1 - goal if whole else goal, stop)] = line, whole, stop
+
+        def start() -> bool:
+            lead: _Line = lines[0]
+            on_lead: int = sum(line is lead and not whole and not stop.is_set()
+                               for line, whole, stop in running.values())
+            if lead.waiting and on_lead < share:
+                submit(lead, lead.waiting.pop(0), False)
+                return True
+            for line in lines[1:] + lines[:1]:
+                if not line.whole and line.left == len(line.waiting):   # untouched
+                    line.whole = True
+                    submit(line, line.after, True)
+                    return True
+            for line in lines:
+                if line.waiting:
+                    submit(line, line.waiting.pop(0), False)
+                    return True
+            return False
+
+        def drop(line: _Line) -> None:
+            for stop in line.stops:
+                stop.set()
 
         try:
-            while waiting or unsettled:
+            while lines:
                 sg.check_in()       # lets solve mode stop on q
-                while waiting and len(running) < cores:
-                    position: Game = waiting.pop(0)
-                    unsettled[started] = position, _ordered(position)[1:], []
-                    submit(started, position, goal, False)
-                    started += 1
-                while helpers and len(running) < cores:
-                    # help the one with the fewest threads on it
-                    spare: list[int] = [job for job in unsettled if unsettled[job][1]]
-                    if not spare:
-                        break
-                    job: int = min(spare, key=lambda each: sum(not s.is_set() for s in unsettled[each][2]))
-                    child: Game = copy.deepcopy(unsettled[job][0])
-                    child.play(*unsettled[job][1].pop(0))
-                    if not child.over:
-                        submit(job, child, 1 - goal, True)
+                while len(running) < cores and start():
+                    pass
                 done, _ = wait(running, timeout=0.1, return_when=FIRST_COMPLETED)
                 for future in done:
-                    job, helper, stop = running.pop(future)
+                    line, whole, stop = running.pop(future)
                     value, count = future.result()
                     sg.nodes += count
-                    if stop.is_set() or job not in unsettled:
+                    if stop.is_set() or line not in lines:
                         continue            # abandoned: its result means nothing
-                    if helper:
-                        if value >= 1 - goal:   # that move doesn't reach the goal
-                            continue
-                    elif value < goal:
-                        return False
-                    for other in unsettled.pop(job)[2]:
-                        other.set()
+                    if value >= 1 - goal if whole else value < goal:
+                        lines.remove(line)
+                        drop(line)
+                        continue
+                    line.left -= 1
+                    if whole or not line.left:
+                        return line.move
         finally:
-            for _, _, stops in unsettled.values():
-                for stop in stops:
-                    stop.set()
+            for line in lines:
+                drop(line)
             abort(1)            # stop unneeded searches
             wait(running)
             abort(0)
-    return True
+    return None
 
 
 def _every_reply(game: Game, goal: int, cores: int) -> bool:
@@ -693,9 +738,6 @@ def _every_reply(game: Game, goal: int, cores: int) -> bool:
                 jobs.append((reply, copy.deepcopy(game)))
         finally:
             game.undo()
-
-    if sg.shared:
-        return _on_threads([position for _, position in jobs], goal, cores)
 
     results: queue.Queue[tuple[Move, int, int] | BaseException] = queue.Queue()
     running: int = 0
