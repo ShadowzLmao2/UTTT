@@ -34,6 +34,16 @@ one stays in the shared table. Answers checked on 600 positions at 25-31 open.
 On 2 cores, record positions at 32-36 open took the same time either way (109 s
 in one run, 118 against 115 s in the other). Not yet timed on more cores.
 
+## 2026-12-29: search ordering and table settings (nothing changed)
+
+- Threat bonus 12 to 24, two-in-a-row 40 to 15, filled-board 10 to 14: the record
+  positions at 30-36 open went from 250 s to 119 s, but 960 unseen positions
+  searched only 2% fewer. The records were picked for being slow with the old
+  ordering, so this is not a real speedup. Rejected.
+- Separate killers per side, two killers: more positions searched.
+- LOOK_AHEAD 71: about 9% fewer positions, but not faster.
+- SPLIT 63 or 71, and a main table 4 times bigger (up to 35 open): no change.
+
 ## To do (listed 2026-12-27)
 
 "Measured" figures come from Claude's Linux machine. The rest are ideas with no
