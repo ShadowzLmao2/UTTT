@@ -197,9 +197,9 @@ def install(sg) -> None:
         sg.table[key] = (-1, 1, move)
         return value
 
-    def work(position, goal: int) -> tuple[int, int]:
-        # For threads: (result, positions).
-        value, _, searched = run(sg.pack(position), goal - 1, goal, CHECK())    # no callback
+    def work(position, goal: int, stop: "threading.Event") -> tuple[int, int]:
+        # For threads: (result, positions). Setting `stop` abandons it.
+        value, _, searched = run(sg.pack(position), goal - 1, goal, CHECK(stop.is_set))
         return value, searched
 
     lib.uttt_shorten.argtypes = [ctypes.POINTER(i), i, i, ctypes.c_double, ctypes.POINTER(i)]

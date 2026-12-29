@@ -26,6 +26,14 @@ Tried or checked, not worth it:
 
 Still open: 9, 10, 11, 13, 14 (needs your training), 16, 21, 23 (your choice).
 
+## 2026-12-29: helper threads (item 10), off by default
+
+With `helper_threads = True` in `config.py`, a core with no reply left to solve
+tries another move of an unfinished one. A move that works settles it; a failed
+one stays in the shared table. Answers checked on 600 positions at 25-31 open.
+On 2 cores, record positions at 32-36 open took the same time either way (109 s
+in one run, 118 against 115 s in the other). Not yet timed on more cores.
+
 ## To do (listed 2026-12-27)
 
 "Measured" figures come from Claude's Linux machine. The rest are ideas with no

@@ -492,13 +492,15 @@ if shared is None:      # only the Python search() needs these, and they take a 
 
 # ---- Multi-core solving ----
 # Cores try different replies: threads sharing a table with the C library, else processes.
+import config
 import copy
 import multiprocessing
 import os
 import queue
 import signal
+import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from collections.abc import Callable
 from multiprocessing.pool import Pool
 from multiprocessing.sharedctypes import Synchronized
@@ -621,23 +623,58 @@ def solve_parallel(game: Game, cores: int = DEFAULT_CORES) -> tuple[int, Move]:
 
 
 def _on_threads(positions: list[Game], goal: int, cores: int) -> bool:
-    # True if all reach the goal.
+    # True if all reach the goal. Spare threads try other moves of the unfinished ones:
+    # one that works settles it, and one that fails is remembered in the shared table.
     assert sg.shared        # C library only
     _, work, abort, _ = sg.shared
+    helpers: bool = config.helper_threads
+    waiting: list[Game] = list(positions)
+    unsettled: dict[int, tuple[Game, list[Move], list[threading.Event]]] = {}  # started
+    running: dict[Future, tuple[int, bool, threading.Event]] = {}   # job, helper?, stop
+    started: int = 0
+
     with ThreadPoolExecutor(cores) as threads:
-        running: set = set()
+        def submit(job: int, position: Game, target: int, helper: bool) -> None:
+            stop = threading.Event()
+            unsettled[job][2].append(stop)
+            running[threads.submit(work, position, target, stop)] = job, helper, stop
+
         try:
-            while positions or running:
+            while waiting or unsettled:
                 sg.check_in()       # lets solve mode stop on q
-                while positions and len(running) < cores:
-                    running.add(threads.submit(work, positions.pop(0), goal))
-                done, running = wait(running, timeout=0.1, return_when=FIRST_COMPLETED)
+                while waiting and len(running) < cores:
+                    position: Game = waiting.pop(0)
+                    unsettled[started] = position, _ordered(position)[1:], []
+                    submit(started, position, goal, False)
+                    started += 1
+                while helpers and len(running) < cores:
+                    # help the one with the fewest threads on it
+                    spare: list[int] = [job for job in unsettled if unsettled[job][1]]
+                    if not spare:
+                        break
+                    job: int = min(spare, key=lambda each: sum(not s.is_set() for s in unsettled[each][2]))
+                    child: Game = copy.deepcopy(unsettled[job][0])
+                    child.play(*unsettled[job][1].pop(0))
+                    if not child.over:
+                        submit(job, child, 1 - goal, True)
+                done, _ = wait(running, timeout=0.1, return_when=FIRST_COMPLETED)
                 for future in done:
+                    job, helper, stop = running.pop(future)
                     value, count = future.result()
                     sg.nodes += count
-                    if value < goal:
+                    if stop.is_set() or job not in unsettled:
+                        continue            # abandoned: its result means nothing
+                    if helper:
+                        if value >= 1 - goal:   # that move doesn't reach the goal
+                            continue
+                    elif value < goal:
                         return False
+                    for other in unsettled.pop(job)[2]:
+                        other.set()
         finally:
+            for _, _, stops in unsettled.values():
+                for stop in stops:
+                    stop.set()
             abort(1)            # stop unneeded searches
             wait(running)
             abort(0)
