@@ -2,6 +2,25 @@
 
 Notes for later changes to the solver. Newest first.
 
+## 2026-12-30: C search, same positions searched (kept)
+
+Node counts are identical on 50M positions, so only the speed changes. Measured
+with callgrind (instructions and branch mispredicts inside the library).
+
+| Change | Instructions | Mispredicts |
+| --- | --- | --- |
+| Sort moves only if the first one does not cut off (54% of positions do) | -2% | -20% |
+| Scoring loop: once-per-board checks, free-choice and sending moves apart | -7% | -15% |
+| Hide the thread-local's address, so it is not looked up on every position | -3% | -6% |
+| All three | -11% | -38% |
+
+- The lookup fix: the compiler built the address of the per-thread state into
+  `search()`, which undid the 2026-12-22 pointer change. On Windows such a lookup
+  costs more than on Linux, so the gain there may be bigger.
+- Time on Claude's machine: about 5-20% faster, but it is noisy. `run/compare.py`
+  times it properly.
+- Tried, no gain: three branch-free ways of reading a small board.
+
 ## 2026-12-28: what was done from the list below
 
 Done (measured on Claude's 2-core Linux machine):
