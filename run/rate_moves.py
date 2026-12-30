@@ -9,6 +9,8 @@ import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
 import argparse
+import config
+import functools
 import random
 import time
 from collections.abc import Callable
@@ -287,11 +289,12 @@ def list_openings(length: int) -> tuple[list[dict[tuple, str]], dict[tuple, list
         for key, code in levels[-1].items():
             game: Game = from_moves(code) if code else Game()
             found: dict[tuple, None] = {}
+            before: list[Move] = moves_of(code) if config.small_optimizations else []     # read once, not per child
             for move in moves_in(game):
                 game.play(*move)
                 child: tuple = key_of(game)
                 if child not in level:
-                    level[child] = sg.encode(Game(), [*moves_of(code), move])
+                    level[child] = sg.encode(Game(), [*(before or moves_of(code)), move])
                 found[child] = None
                 game.undo()
             replies[key] = list(found)
@@ -299,7 +302,7 @@ def list_openings(length: int) -> tuple[list[dict[tuple, str]], dict[tuple, list
     return levels, replies
 
 
-def moves_of(code: str) -> list[Move]:
+def read_moves(code: str) -> list[Move]:
     # The moves in a code.
     moves: list[Move] = []
     game: Game = Game()
@@ -314,6 +317,11 @@ def moves_of(code: str) -> list[Move]:
         moves.append(move)
         at += 1
     return moves
+
+
+# With more_cache, a code is read only once. Callers must not change the list they get.
+moves_of: Callable[[str], list[Move]] = (functools.lru_cache(maxsize=4096)(read_moves)
+                                         if config.more_cache else read_moves)
 
 
 def continue_with(code: str, child: tuple) -> str:
