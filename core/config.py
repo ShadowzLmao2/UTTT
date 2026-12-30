@@ -20,6 +20,8 @@ small_table_mb: int = 4     # table for late positions: 1, 2, 4, 8 or 16
 blockers: bool = False      # new: marks on no winnable line count as the same position
 closed_boards: bool = False # new: ignore who won a board that can't help either side
 four_way: bool = False      # new: 4 table entries per slot instead of 2
+look_ahead: int = 65        # check the table for a winning reply up to this many filled (0: never)
+small_from: int = 67        # fuller positions than this use the small table
 
 
 # Moves the GUI's computer follows, from the start, in README notation. First match wins.

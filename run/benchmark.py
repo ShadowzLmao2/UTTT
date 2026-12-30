@@ -3,6 +3,7 @@
 #     python benchmark.py --test                 check correctness
 #     python benchmark.py --speedups             time every speed-up switch (config.py)
 #     python benchmark.py --speedups --rounds 5  more rounds, steadier numbers
+#     python benchmark.py --speedups --only blockers table    only versions so named
 #     python benchmark.py                        default test
 #     python benchmark.py 20 25 30               open-square counts
 #     python benchmark.py --games 20 --limit 60  more games, longer limit
@@ -143,6 +144,7 @@ def speed_worker(split: bool) -> None:
     total: float = 0.0
     nodes: int = 0
     answers: str = ""
+    sg.MAX_TABLE = int(os.environ.get("UTTT_TABLE") or sg.MAX_TABLE)
     for game in games:
         sg.table.clear()
         sg.nodes = 0
@@ -162,17 +164,23 @@ def variants() -> "list[tuple[str, str]]":
     for name in build_solver.SPEEDUPS:
         if name == "small_table_mb":
             found += [(f"small table {mb} MB", f"{name}={mb}") for mb in (1, 2, 4, 8) if mb != now[name]]
+        elif name in ("look_ahead", "small_from"):
+            values = (0, 71) if name == "look_ahead" else (63, 71)
+            found += [(f"{name} {value}", f"{name}={value}") for value in values if value != now[name]]
         elif name != "hide_tls" or os.name != "nt":
             found.append((f"{name} {'off' if now[name] else 'on'}", f"{name}={1 - now[name]}"))
     if not any(now[name] for name in NEW):
         everything: str = " ".join(f"{name}=1" for name in NEW)
         found.append(("all new switches on", everything))
         found.append(("all new, 2 MB table", everything + " small_table_mb=2"))
+    # sg.MAX_TABLE, set when timing rather than when building
+    found += [(f"main table {entries / 1e6:g}M entries", f"table={entries}") for entries in (1_500_000, 6_000_000)]
     return found
 
 
 def build_copy(folder: str, settings: str) -> None:
     # Your files, built with these settings, without touching your own build.
+    settings = " ".join(item for item in settings.split() if not item.startswith("table="))
     skip = shutil.ignore_patterns("__pycache__", "uttt.dll", "uttt.so")
     for part in ("core", "run"):
         shutil.copytree(os.path.join(ROOT, part), os.path.join(folder, part), ignore=skip)
@@ -186,11 +194,12 @@ def build_copy(folder: str, settings: str) -> None:
         raise RuntimeError(done.stdout + done.stderr)
 
 
-def speed_run(folder: str, busy: int, split: bool) -> "tuple[float, int, str]":
+def speed_run(folder: str, busy: int, split: bool, table: str) -> "tuple[float, int, str]":
     # `busy` runs at once: average seconds, positions, answers.
     command: list[str] = [sys.executable, os.path.join(folder, "run", "benchmark.py"),
                           "--speed-worker"] + (["--split"] if split else [])
-    running = [subprocess.Popen(command, stdout=subprocess.PIPE, text=True) for _ in range(busy)]
+    running = [subprocess.Popen(command, stdout=subprocess.PIPE, text=True, env={**os.environ, "UTTT_TABLE": table})
+               for _ in range(busy)]
     seconds: float = 0.0
     nodes: int = 0
     answers: str = ""
@@ -210,7 +219,7 @@ def speed_run(folder: str, busy: int, split: bool) -> "tuple[float, int, str]":
     return seconds / busy, nodes, answers
 
 
-def speedup_series(rounds: int) -> None:
+def speedup_series(rounds: int, only: list[str]) -> None:
     import build_solver
     if not build_solver.find_gcc():
         sys.exit("gcc was not found.")
@@ -225,13 +234,16 @@ def speedup_series(rounds: int) -> None:
         lines.append(line)
 
     with tempfile.TemporaryDirectory() as top:
-        built: list[tuple[str, str]] = []
-        for number, (name, settings) in enumerate(variants()):
+        built: list[tuple[str, str, str]] = []
+        chosen = [(name, settings) for number, (name, settings) in enumerate(variants())
+                  if not number or not only or any(word in name for word in only)]
+        for number, (name, settings) in enumerate(chosen):
             folder: str = os.path.join(top, str(number))
             print(f"Building {name}...", flush=True)
             try:
                 build_copy(folder, settings)
-                built.append((name, folder))
+                table: str = "".join(item[6:] for item in settings.split() if item.startswith("table="))
+                built.append((name, folder, table))
             except RuntimeError as problem:
                 say(f"could not build {name}:\n{problem}")
         right: dict[bool, str] = {}
@@ -241,22 +253,22 @@ def speedup_series(rounds: int) -> None:
             wrong: set[str] = set()
             for number in range(rounds):
                 print(f"{title}: round {number + 1} of {rounds}...", flush=True)
-                for name, folder in built:      # in turn, so slow spells hit them all
-                    seconds, nodes[name], answers = speed_run(folder, busy, split)
+                for name, folder, table in built:       # in turn, so slow spells hit them all
+                    seconds, nodes[name], answers = speed_run(folder, busy, split, table)
                     best[name] = min(seconds, best.get(name, seconds))
                     if answers != right.setdefault(split, answers):
                         wrong.add(name)
             base: str = built[0][0]
             say(f"\n{title} (best of {rounds})")
             say(f"{'version':30} {'seconds':>8} {'faster':>8} {'positions':>13}")
-            for name, _ in built:
+            for name, _, _ in built:
                 say(f"{name:30} {best[name]:8.2f} {100 * (best[base] / best[name] - 1):+7.1f}% {nodes[name]:13,}"
                     + ("   WRONG ANSWERS" if name in wrong else ""))
         # are more solves at once worth it? (for hardPos.py)
         if threads > 2:
             say("\nsolves finished per second with your settings")
             for busy in sorted({threads // 2, threads * 3 // 4, threads}):
-                seconds = speed_run(built[0][1], busy, False)[0]
+                seconds = speed_run(built[0][1], busy, False, built[0][2])[0]
                 say(f"{busy:>3} at once: {busy * len(right[False]) / seconds:8.0f}")
     path: str = os.path.join(ROOT, "text", "speedups.txt")
     with open(path, "w", encoding="utf-8") as file:
@@ -275,6 +287,7 @@ def main() -> None:
     parser.add_argument("--warmup", type=float, default=2, help="seconds of warm-up")
     parser.add_argument("--speedups", action="store_true", help="time each speed-up switch")
     parser.add_argument("--rounds", type=int, default=3, help="timing rounds for --speedups")
+    parser.add_argument("--only", nargs="+", default=[], help="words picking --speedups versions")
     parser.add_argument("--speed-worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--split", action="store_true", help=argparse.SUPPRESS)
     args: argparse.Namespace = parser.parse_args()
@@ -282,7 +295,7 @@ def main() -> None:
         speed_worker(args.split)
         return
     if args.speedups:
-        speedup_series(max(1, args.rounds))
+        speedup_series(max(1, args.rounds), args.only)
         return
     if args.test:
         test()

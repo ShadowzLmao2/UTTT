@@ -295,7 +295,9 @@ static inline void normalise(Sq *mine, Sq *theirs, int my_dead, int their_dead, 
 }
 
 // probe ahead up to this filled (0 = off)
+#ifndef LOOK_AHEAD
 #define LOOK_AHEAD 65
+#endif
 // Does the table show `move` reaches beta?
 static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int closed, int move, int beta) {
     int b = move / 9, c = move % 9, bit = 1 << b;

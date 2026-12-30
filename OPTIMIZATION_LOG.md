@@ -16,6 +16,7 @@ Switches are at the end of `core/config.py`. Rebuild after changing one.
 | `blockers` | off | A mark whose lines all hold both colours (besides it) can't count for anyone, so whose it is does not matter: such positions share a table entry |
 | `closed_boards` | off | Who won a board that is on no line either side can still make does not matter: same entry |
 | `four_way` | off | 4 entries per bucket (one cache line) instead of 2 |
+| `look_ahead`, `small_from` | 65, 67 | The test also tries 0 and 71, 63 and 71, and a main table of 1.5M and 6M entries |
 
 `blockers` and `closed_boards` should search fewer positions, but `blockers`
 costs extra work on each one. None of the three has been run yet.

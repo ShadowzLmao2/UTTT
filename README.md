@@ -296,6 +296,7 @@ While the game so far matches the start of a line, the AI plays its next move. T
 | `lazy_sort`, `split_scoring`, `hide_tls` | C solver speed-ups that have been timed. On by default |
 | `small_table_mb` | C solver's table for late positions (1, 2, 4, 8 or 16). 4 by default |
 | `blockers`, `closed_boards`, `four_way` | New C solver speed-ups, off until timed |
+| `look_ahead`, `small_from` | C solver numbers to experiment with. 65 and 67 by default |
 
 After changing a C solver setting, run `python build_solver.py` again.
 
