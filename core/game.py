@@ -21,6 +21,16 @@ class Game:
         self.history: list[tuple[int, int, int, int, int | None]] = []
         self.auto_draw: bool = False     # end the game once nobody can win
 
+    def __deepcopy__(self, memo: dict) -> "Game":
+        # By hand: many times faster than the general way. History entries never change.
+        new: Game = Game.__new__(Game)
+        new.marks = [self.marks[0][:], self.marks[1][:]]
+        new.won = self.won[:]
+        new.history = self.history[:]
+        new.closed, new.player, new.target = self.closed, self.player, self.target
+        new.winner, new.auto_draw = self.winner, self.auto_draw
+        return new
+
     @property
     def over(self) -> bool:
         if self.winner is not None or self.closed == FULL:
