@@ -14,9 +14,10 @@ with callgrind (instructions and branch mispredicts inside the library).
 | Hide the thread-local's address, so it is not looked up on every position | -3% | -6% |
 | All three | -11% | -38% |
 
-- The lookup fix: the compiler built the address of the per-thread state into
-  `search()`, which undid the 2026-12-22 pointer change. On Windows such a lookup
-  costs more than on Linux, so the gain there may be bigger.
+- The lookup fix: on Linux the compiler built the address of the per-thread
+  state into `search()`, which undid the 2026-12-22 pointer change. Windows gcc
+  turns thread-locals into calls before that step, so it probably never happened
+  there: expect only the other two on Windows (about -8% instructions).
 - Time on Claude's machine: about 5-20% faster, but it is noisy. `run/compare.py`
   times it properly.
 - Tried, no gain: three branch-free ways of reading a small board.
