@@ -1,4 +1,5 @@
 # Solve mode: enter a position, get the perfect-play result.
+#     python solve_position.py [code] [--cores N]
 import os, sys
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
 import sys
@@ -204,8 +205,28 @@ def chosen_cores() -> int:
     return sg.DEFAULT_CORES
 
 
+def given_code() -> str:
+    # A position written on the command line, or "".
+    args: list[str] = sys.argv[1:]
+    if "--cores" in args:
+        at: int = args.index("--cores")
+        del args[at:at + 2]
+    return "".join(args)
+
+
 def main() -> None:
     cores: int = chosen_cores()
+    code: str = given_code()
+    if code:        # solve that one and leave
+        try:
+            report_until_q(from_moves(code), cores)
+        except ValueError as error:
+            print(error)
+        except KeyboardInterrupt:
+            print("\nStopped solving.")
+        finally:
+            sg.shutdown()
+        return
     print(f"Solve mode, using up to {cores} CPU cores. Type q to quit.")
     try:
         while True:
