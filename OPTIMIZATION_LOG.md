@@ -2,6 +2,14 @@
 
 Notes for later changes to the solver. Newest first.
 
+## 2026-12-30: timed on your computer (12 threads)
+
+- Old against new C search, one solve: 3.62 s to 2.94 s (23% faster), same
+  50,003,051 positions. 12 solves at once: 6.98 s to 6.22 s (12%).
+- `sysv_abi` and three compiler options: no real difference.
+- Small table, 12 at once (now 4 MB): 2 MB 5.16 s, 4 MB 6.22 s, 8 MB 7.02 s,
+  16 MB 7.25 s. Not changed yet: waiting on 1 MB and the one-solve cases.
+
 ## 2026-12-30: C search, same positions searched (kept)
 
 Node counts are identical on 50M positions, so only the speed changes. Measured

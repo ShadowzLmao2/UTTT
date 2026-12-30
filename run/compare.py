@@ -4,6 +4,7 @@
 #     python run/compare.py --flags      also try some compiler options
 #     python run/compare.py --tables     also try other small-table sizes
 #     python run/compare.py --busy 12    12 solves at once, like hardPos.py
+#     python run/compare.py --split      one solve on every core (with --tables)
 #
 # Each version is built in a temporary folder the way build_solver.py builds it,
 # so your own build is not touched. Close other programs while it runs.
@@ -22,14 +23,15 @@ OLD = "1eeb389"     # the commit before the 2026-12-30 changes
 OLD_URL = "https://raw.githubusercontent.com/ShadowzLmao2/UTTT/{}/core/uttt.c"
 # (open squares, positions, seed)
 SETS = ((32, 100, 102), (34, 100, 103), (36, 40, 104), (38, 12, 105))
+SPLIT_SETS = ((38, 12, 105), (40, 8, 106))       # big enough to share between cores
 
 
-def worker() -> None:
+def worker(split: bool) -> None:
     # Run inside a built copy: prints "seconds positions".
     import solver as sg
     from game import Game
     games = []
-    for empties, count, seed in SETS:
+    for empties, count, seed in SPLIT_SETS if split else SETS:
         rng = random.Random(seed)
         found = 0
         while found < count:
@@ -44,7 +46,10 @@ def worker() -> None:
         sg.table.clear()
         sg.nodes = 0
         start = time.perf_counter()
-        sg.solve(game, 81)
+        if split:
+            sg.solve_parallel(game)
+        else:
+            sg.solve(game, 81)
         total += time.perf_counter() - start
         nodes += sg.nodes
     print("RESULT", total, nodes)
@@ -83,9 +88,9 @@ def build(folder: str, source: str, flags: "list[str]") -> None:
         raise RuntimeError(done.stdout + done.stderr)
 
 
-def timed(folder: str, busy: int) -> "tuple[float, int]":
+def timed(folder: str, busy: int, split: bool) -> "tuple[float, int]":
     # Average seconds of `busy` simultaneous runs, and the positions searched.
-    command = [sys.executable, os.path.join(folder, "run", "compare.py"), "--time"]
+    command = [sys.executable, os.path.join(folder, "run", "compare.py"), "--time"] + (["--split"] if split else [])
     running = [subprocess.Popen(command, stdout=subprocess.PIPE, text=True) for _ in range(busy)]
     seconds, nodes = 0.0, 0
     for process in running:
@@ -103,6 +108,7 @@ def main() -> None:
     parser.add_argument("--flags", action="store_true")
     parser.add_argument("--tables", action="store_true")
     parser.add_argument("--busy", type=int, default=1)
+    parser.add_argument("--split", action="store_true")
     parser.add_argument("--rounds", type=int, default=5)
     args = parser.parse_args()
     import build_solver
@@ -122,7 +128,7 @@ def main() -> None:
         for flag in ("-funroll-loops", "-fipa-pta", "-fno-asynchronous-unwind-tables"):
             versions.append((flag, now, [flag]))
     if args.tables:
-        for bits in (16, 18, 19):
+        for bits in (15, 16, 18, 19):
             versions.append((f"small table {32 << bits >> 20} MB", now, [f"-DSMALL_BITS={bits}"]))
     with tempfile.TemporaryDirectory() as top:
         built = []
@@ -141,7 +147,7 @@ def main() -> None:
             print(f"Timing round {round_number + 1} of {args.rounds}...", flush=True)
             # in turn, so slow spells hit every version
             for name, folder in built:
-                seconds, nodes[name] = timed(folder, args.busy)
+                seconds, nodes[name] = timed(folder, args.busy, args.split)
                 best[name] = min(seconds, best.get(name, seconds))
     first = built[0][0]
     print(f"\n{os.cpu_count()} threads, {args.busy} at once, best of {args.rounds}")
@@ -152,6 +158,6 @@ def main() -> None:
 
 if __name__ == "__main__":
     if "--time" in sys.argv:
-        worker()
+        worker("--split" in sys.argv)
     else:
         main()
