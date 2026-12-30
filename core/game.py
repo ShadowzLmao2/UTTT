@@ -9,6 +9,8 @@ FULL: int = 0o777
 
 # `x >> n & 1` reads bit (cell) n, `x |= 1 << n` sets it.
 class Game:
+    __slots__ = ("marks", "won", "closed", "player", "target", "winner", "history", "auto_draw")
+
     def __init__(self) -> None:
         self.marks: list[list[int]] = [[0] * 9, [0] * 9]  # marks[player][board]
         self.won: list[int] = [0, 0]                # boards each player has won
