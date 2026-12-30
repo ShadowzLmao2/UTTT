@@ -11,6 +11,17 @@ small_optimizations: bool = True # small speedups that need no extra memory
 more_cache: bool = False # remember repeated results: more memory, slightly faster
 
 
+# C solver speed-ups. After changing one, run: python run/build_solver.py
+# Time them all with: python run/benchmark.py --speedups
+lazy_sort: bool = True      # tested (with the next two): 23% faster
+split_scoring: bool = True  # tested
+hide_tls: bool = True       # tested; only matters on Linux
+small_table_mb: int = 4     # table for late positions: 1, 2, 4, 8 or 16
+blockers: bool = False      # new: marks on no winnable line count as the same position
+closed_boards: bool = False # new: ignore who won a board that can't help either side
+four_way: bool = False      # new: 4 table entries per slot instead of 2
+
+
 # Moves the GUI's computer follows, from the start, in README notation. First match wins.
 # E.g. ai_openings: list[str] = ["55"]   (board 5, square 5)
 ai_openings: list[str] = []

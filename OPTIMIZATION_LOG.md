@@ -2,6 +2,24 @@
 
 Notes for later changes to the solver. Newest first.
 
+## 2026-12-30: every speed-up is a switch; new ones waiting to be timed
+
+Switches are at the end of `core/config.py`. Rebuild after changing one.
+`python run/benchmark.py --speedups` times each on its own (it replaces
+`compare.py`), checks all versions give the same answers, and saves the table to
+`text/speedups.txt`. A new switch stays off until that shows it is faster.
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `lazy_sort`, `split_scoring`, `hide_tls` | on | The three changes below, timed together |
+| `small_table_mb` | 4 | 2 looked faster with 12 at once; other cases unknown |
+| `blockers` | off | A mark whose lines all hold both colours (besides it) can't count for anyone, so whose it is does not matter: such positions share a table entry |
+| `closed_boards` | off | Who won a board that is on no line either side can still make does not matter: same entry |
+| `four_way` | off | 4 entries per bucket (one cache line) instead of 2 |
+
+`blockers` and `closed_boards` should search fewer positions, but `blockers`
+costs extra work on each one. None of the three has been run yet.
+
 ## 2026-12-30: timed on your computer (12 threads)
 
 - Old against new C search, one solve: 3.62 s to 2.94 s (23% faster), same
@@ -27,7 +45,7 @@ with callgrind (instructions and branch mispredicts inside the library).
   turns thread-locals into calls before that step, so it probably never happened
   there: expect only the other two on Windows (about -8% instructions).
 - Time on Claude's machine: about 5-20% faster, but it is noisy. `run/compare.py`
-  times it properly.
+  (now `benchmark.py --speedups`) times it properly.
 - Tried, no gain: three branch-free ways of reading a small board.
 
 ## 2026-12-28: what was done from the list below

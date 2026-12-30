@@ -334,6 +334,9 @@ def code_version() -> str:
         if os.path.exists(path):
             with open(path, "rb") as file:
                 digest.update(file.read().replace(b"\r\n", b"\n"))
+    if sg.shared:
+        import build_solver
+        digest.update(" ".join(build_solver.speedup_flags()).encode())
     return digest.hexdigest()[:16]
 
 
