@@ -508,7 +508,7 @@ sg: Any = sys.modules[__name__]      # code below calls the solver sg
 
 _ready: "Synchronized"  # set by _get_pool()
 
-DEFAULT_CORES: int = max(1, (os.cpu_count() or 2) // 2)  # physical cores on most PCs
+DEFAULT_CORES: int = os.cpu_count() or 1     # every thread this computer has
 SINGLE_CORE_EMPTIES: int = 24    # too quick to split
 
 _pool: Pool | None = None
