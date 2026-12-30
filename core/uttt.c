@@ -200,11 +200,20 @@ typedef struct {
 } Thread;
 static __thread Thread thread = {.killers = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1}};
 
+// The state's address, hidden from the compiler: otherwise it builds it into
+// search() and looks the thread-local up on every node (slow, above all on Windows).
+static inline Thread *my_thread(void) {
+    Thread *th = &thread;
+#ifdef __GNUC__
+    __asm__("" : "+r"(th));
+#endif
+    return th;
+}
+
 // probe ahead up to this filled (0 = off)
 #define LOOK_AHEAD 65
 // Does the table show `move` reaches beta?
-static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int my_won, int their_won,
-                      int closed, int move, int beta) {
+static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int closed, int move, int beta) {
     int b = move / 9, c = move % 9, bit = 1 << b;
     add_bits(&mine, b, 1ULL << c);
     int m = board_of(mine, b), t = board_of(theirs, b);
@@ -235,6 +244,15 @@ static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int my_wo
         if (same(x, f)) return -((int)(x.data >> 48 & 3) - 1) >= beta;
     }
     return 0;
+}
+
+// Highest first.
+static inline void sort_moves(int *scored, int count) {
+    for (int k = 1; k < count; k++) {
+        int packed = scored[k], i = k;
+        while (i && scored[i - 1] < packed) { scored[i] = scored[i - 1]; i--; }
+        scored[i] = packed;
+    }
 }
 
 // 1, 0 or -1 for the mover, within alpha..beta.
@@ -293,11 +311,12 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
 
     // score moves, dropping immediate losses
     int finishing = COMPLETES[my_won], last = th->killers[target + 1], count = 0;
-    int scored[81];
+    int scored[81], top = -0x7FFFFFFF;
 #ifdef UTTT_TRAIN
     Parts parts[81];
 #endif
     th->expanded++;
+    int killer_bonus = SCALE * 10 + W_KILLER;
     for (int boards = target < 0 ? FULL & ~closed : 1 << target; boards; boards &= boards - 1) {
         int b = low_bit(boards);
         int m = board_of(mine, b), used = m | board_of(theirs, b);
@@ -312,41 +331,48 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
         }
         int twos = TWOS[m << 9 | used];
         int here = pattern(m, used);
-        for (int free = FULL & ~used; free; free &= free - 1) {
-            int c = low_bit(free), move = b * 9 + c;
-            int won = COMPLETES[m] >> c & 1;
-            int closes = won || (used | 1 << c) == FULL;
-            int score = SCALE * (200 * won + 40 * (twos >> c & 1)) + W_PLAY(here, c);
-            int sent = -1, is_free = 0;
-            if ((closes ? closed | 1 << b : closed) >> c & 1) {     // free choice
-                if (threat_boards) {
-                    if (threat_boards & ~(1 << b)) continue;
-                    if (!closes && (threat[b] & ~(1 << c))) continue;
-                }
-                score += W_FREE - SCALE * 200;
-                is_free = 1;
-            } else {
-                if (b == c) {
-                    if (threat[b] & ~(1 << c)) continue;
-                    score += SCALE * 10 + W_SAME;
-                } else if (threat[c]) continue;
-                int reply = board_of(taken, c);
-                // opponent's view; include this move
-                sent = pattern(board_of(theirs, c), b == c ? reply | 1 << c : reply);
-                score += W_SEND(sent) - SCALE * 10 * (9 - FILLED[reply]);
-                // moves allowing a threat first: searches less
-                if (COMPLETES[board_of(theirs, c)] & ~board_of(taken, c) & ~(b == c ? 1 << c : 0)) score += SCALE * 12;
-            }
-            if (move == last) score += SCALE * 10 + W_KILLER;
-            if (move == first) score += 1 << 22;
+        const int16_t *play = &W_PLAY(here, 0);
+        unsigned open = FULL & ~used, completes = COMPLETES[m], bit = 1u << b;
+        // cells whose move fills or wins the board
+        unsigned closing = open & (open - 1) ? completes & open : open;
+        // cells giving a free choice, and the rest
+        unsigned frees = open & (closed | (closing & bit)), sends = open & ~frees;
+        if (threat_boards) {        // drop moves that allow an immediate loss
+            if (threat_boards & ~bit) frees = 0;
+            else frees &= closing | (threat[b] & (threat[b] - 1) ? 0 : threat[b]);
+            sends &= ~(threat_boards & ~bit);
+            if (threat[b] & ~bit) sends &= ~bit;
+        }
+        for (; frees; frees &= frees - 1) {
+            int c = low_bit(frees), move = b * 9 + c;
+            int score = SCALE * (200 * (int)(completes >> c & 1) + 40 * (twos >> c & 1) - 200) + play[c] + W_FREE;
+            score += move == last ? killer_bonus : 0;
+            score += move == first ? 1 << 22 : 0;
 #ifdef UTTT_TRAIN
-            parts[move] = (Parts){here, c, sent, is_free, !is_free && b == c, move == last};
+            parts[move] = (Parts){here, c, -1, 1, 0, move == last};
 #endif
-            (void)sent, (void)is_free;
-            // insert in order, highest first
-            int packed = score * 128 + move, i = count++;
-            while (i && scored[i - 1] < packed) { scored[i] = scored[i - 1]; i--; }
-            scored[i] = packed;
+            int packed = score * 128 + move;
+            scored[count++] = packed;
+            top = packed > top ? packed : top;
+        }
+        for (; sends; sends &= sends - 1) {
+            int c = low_bit(sends), move = b * 9 + c;
+            int score = SCALE * (200 * (int)(completes >> c & 1) + 40 * (twos >> c & 1)) + play[c];
+            int reply = board_of(taken, c), other = board_of(theirs, c), same_cell = 0;
+            if (b == c) { score += SCALE * 10 + W_SAME; same_cell = 1 << c; }
+            // opponent's view; include this move
+            int sent = pattern(other, reply | same_cell);
+            score += W_SEND(sent) - SCALE * 10 * (9 - FILLED[reply]);
+            // moves allowing a threat first: searches less
+            score += COMPLETES[other] & ~reply & ~same_cell ? SCALE * 12 : 0;
+            score += move == last ? killer_bonus : 0;
+            score += move == first ? 1 << 22 : 0;
+#ifdef UTTT_TRAIN
+            parts[move] = (Parts){here, c, sent, 0, b == c, move == last};
+#endif
+            int packed = score * 128 + move;
+            scored[count++] = packed;
+            top = packed > top ? packed : top;
         }
     }
     if (!count) {       // every move loses
@@ -354,19 +380,22 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
         return -1;
     }
 
-    if (depth <= LOOK_AHEAD)
+    if (depth <= LOOK_AHEAD) {
+        sort_moves(scored, count);
         for (int i = 0; i < count; i++) {
             int move = scored[i] & 127;
             th->probes++;
-            if (known_good(mine, theirs, my_dead, their_dead, my_won, their_won, closed, move, beta)) {
+            if (known_good(mine, theirs, my_dead, their_dead, closed, move, beta)) {
                 store(e, f, beta, high, move, depth);
                 if (root_move) *root_move = move;
                 return beta;
             }
         }
+    }
     int at = low > alpha ? low : alpha, best = -2, best_move = -1;
     for (int i = 0; i < count; i++) {
-        int move = scored[i] & 127, b = move / 9, c = move % 9, bit = 1 << b;
+        if (i == 1) sort_moves(scored, count);     // the first move usually cuts
+        int move = (i ? scored[i] : top) & 127, b = move / 9, c = move % 9, bit = 1 << b;
         Sq nm = mine, nt = theirs;
         add_bits(&nm, b, 1ULL << c);
         int new_won = my_won, new_closed = closed, dead = my_dead, other_dead = their_dead;
@@ -491,7 +520,7 @@ EXPORT int uttt_search(u64 mine_lo, u64 mine_hi, u64 theirs_lo, u64 theirs_hi,
                        int closed, int target, int alpha, int beta,
                        int (*callback)(void), int *move, u64 *searched) {
     Sq mine = {mine_lo, mine_hi}, theirs = {theirs_lo, theirs_hi};
-    Thread *th = &thread;
+    Thread *th = my_thread();
     th->check = callback;
     th->stopped = 0;
     th->nodes = 0;
