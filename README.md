@@ -145,7 +145,7 @@ Never put the token in a file in a repository. If an upload fails, the results s
 
 ```sh
 python solve_position.py              # enter a position code, or b to type in a board
-python solve_position.py --cores 6    # choose how many CPU cores
+python solve_position.py --cores 6    # choose how many CPU cores (default: all)
 python play_terminal.py --solve         # same as solve_position.py
 ```
 
