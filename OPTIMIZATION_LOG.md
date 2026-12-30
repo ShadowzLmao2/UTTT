@@ -61,6 +61,13 @@ Not always faster: a 34 open draw went 3 s to 10 s and a lost 36 open 68 s to
 On real 4 and 8 cores the slowest 35 should take about 27 s and 17 s
 (half and a quarter of the measured times); not measured.
 
+## 2026-12-29: 33 open under 5 s (nothing changed)
+
+- Slowest 33s on record (7.0 and 10.6 s on one core of your computer). Eleven
+  move orderings were all within about 1.2x of the current one, or slower.
+- Giving more cores to the likeliest move until a move is refuted: not clearly
+  better on six positions at 33-35 open.
+
 ## To do (listed 2026-12-27)
 
 "Measured" figures come from Claude's Linux machine. The rest are ideas with no
