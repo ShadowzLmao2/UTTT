@@ -68,6 +68,21 @@ On real 4 and 8 cores the slowest 35 should take about 27 s and 17 s
 - Giving more cores to the likeliest move until a move is refuted: not clearly
   better on six positions at 33-35 open.
 
+## 2026-12-29: small ones, kept (same results as before)
+
+- `Game` copies itself (`__deepcopy__`): about 120 us to 1.7 us. `__slots__`.
+- `is_legal` checks the cheap reasons first: all 81 squares, 26 us to 8 us.
+- `playable_empties` uses `bit_count`: 1.6 us to 0.7 us.
+- `hardPos.choose` ids only the positions it may use, not every candidate:
+  main process CPU for 20,000 positions about 2.9 s to 2.7 s.
+- Tried: writing `Model.learn` as list comprehensions was no faster.
+
+## 2026-12-29: two settings for rate_moves.py openings
+
+`small_optimizations` (on) reads a parent code once: 4-move listing 0.149 s to
+0.127 s. `more_cache` (off) puts `lru_cache` on `moves_of`: 0.132 s and 346 KB
+without the first setting, no further gain with it.
+
 ## To do (listed 2026-12-27)
 
 "Measured" figures come from Claude's Linux machine. The rest are ideas with no

@@ -114,8 +114,13 @@ TARGET_KEY: tuple[int, ...] = tuple((t + 1) << 162 for t in (*range(9), -1))
 
 def playable_empties(game: Game) -> int:
     # Empty squares on open boards.
-    return sum(9 - bin(game.marks[0][b] | game.marks[1][b]).count("1")
-               for b in range(9) if not game.closed >> b & 1)
+    x, o = game.marks
+    closed: int = game.closed
+    total: int = 0
+    for b in range(9):
+        if not closed >> b & 1:
+            total += 9 - (x[b] | o[b]).bit_count()
+    return total
 
 
 def pack(game: Game) -> State:

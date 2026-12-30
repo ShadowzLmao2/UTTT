@@ -21,6 +21,16 @@ class Game:
         self.history: list[tuple[int, int, int, int, int | None]] = []
         self.auto_draw: bool = False     # end the game once nobody can win
 
+    def __deepcopy__(self, memo: dict) -> "Game":
+        # By hand: many times faster than the general way. History entries never change.
+        new: Game = Game.__new__(Game)
+        new.marks = [self.marks[0][:], self.marks[1][:]]
+        new.won = self.won[:]
+        new.history = self.history[:]
+        new.closed, new.player, new.target = self.closed, self.player, self.target
+        new.winner, new.auto_draw = self.winner, self.auto_draw
+        return new
+
     @property
     def over(self) -> bool:
         if self.winner is not None or self.closed == FULL:
@@ -38,11 +48,10 @@ class Game:
 
     # May the player to move play here?
     def is_legal(self, board: int, cell: int) -> bool:
-        if self.over or self.closed >> board & 1:
+        # cheapest reasons first; most moves asked about are illegal
+        if self.closed >> board & 1 or (self.target is not None and board != self.target):
             return False
-        if self.target is not None and board != self.target:
-            return False
-        return not (self.marks[0][board] | self.marks[1][board]) >> cell & 1
+        return not ((self.marks[0][board] | self.marks[1][board]) >> cell & 1 or self.over)
 
     # False, changing nothing, if illegal.
     def play(self, board: int, cell: int) -> bool:

@@ -33,6 +33,7 @@ import itertools
 import json
 import math
 import multiprocessing
+import operator
 import os
 import random
 import shutil
@@ -182,7 +183,7 @@ class Model:
         self.weights = [row[-1] / row[i] for i, row in enumerate(rows)]
 
     def guess(self, x: list[float]) -> float:
-        return sum(w * a for w, a in zip(self.weights, x))
+        return sum(map(operator.mul, self.weights, x))
 
 
 def repeat_key(game: Game) -> tuple[int, ...]:
@@ -205,11 +206,13 @@ def choose(rng: random.Random, empties: int, parents: list[list[Move]], model: M
     blind: bool = model.count < LEARN_FIRST or rng.random() < EXPLORE
     tries: int = 1 if blind else SAMPLE
     if sg.fast_candidates:
-        new = [c for c in sg.fast_candidates(rng, empties, parents, FRESH, tries) if position_id(c[1]) not in seen]
-        if not new:
-            return None, tries
-        moves, key, facts = max(new, key=lambda option: model.guess(option[2]))
-        return (moves.unpack(), key, facts), 0
+        new = sg.fast_candidates(rng, empties, parents, FRESH, tries)
+        if len(new) > 1:        # best guess first, so that few need an id
+            new = sorted(new, key=lambda option: model.guess(option[2]), reverse=True)
+        for moves, key, facts in new:
+            if position_id(key) not in seen:
+                return (moves.unpack(), key, facts), 0
+        return None, tries
     options: list[tuple[list[Move], tuple[int, ...], list]] = []
     for _ in range(tries):
         found: tuple[list[Move], Game] | None = candidate(rng, empties, parents)

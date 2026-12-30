@@ -290,6 +290,8 @@ While the game so far matches the start of a line, the AI plays its next move. T
 | `stop_at_win` | Stops the GUI checking other moves once it finds a win |
 | `save_evaluations` | Keeps the GUI's results between runs |
 | `github_evaluations` | A repository name (not on/off) for keeping results on GitHub |
+| `small_optimizations` | Small speedups that need no extra memory, in `rate_moves.py --openings`. On by default |
+| `more_cache` | Keeps repeated results in memory: a few hundred KB more for a 4-move listing, to save hundredths of a second. Off by default |
 
 ## Notation
 
