@@ -320,6 +320,7 @@ Possible positions after each turn. Positions that match after rotating, flippin
 | 7 | 3,877,983 |
 | 8 | 30,286,965 |
 | 9 | 228,174,997 |
+| 10 | 1,662,247,775 |
 
 ## Files
 
