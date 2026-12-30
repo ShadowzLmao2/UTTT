@@ -48,11 +48,10 @@ class Game:
 
     # May the player to move play here?
     def is_legal(self, board: int, cell: int) -> bool:
-        if self.over or self.closed >> board & 1:
+        # cheapest reasons first; most moves asked about are illegal
+        if self.closed >> board & 1 or (self.target is not None and board != self.target):
             return False
-        if self.target is not None and board != self.target:
-            return False
-        return not (self.marks[0][board] | self.marks[1][board]) >> cell & 1
+        return not ((self.marks[0][board] | self.marks[1][board]) >> cell & 1 or self.over)
 
     # False, changing nothing, if illegal.
     def play(self, board: int, cell: int) -> bool:
