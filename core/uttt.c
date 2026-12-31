@@ -21,6 +21,27 @@ static int low_bit(unsigned x) { unsigned long i; _BitScanForward(&i, x); return
 #define EXPORT
 #endif
 
+// Speed-up switches, set from core/config.py by build_solver.py.
+#ifndef OPT_LAZY_SORT
+#define OPT_LAZY_SORT 1         // sort moves only if the first does not cut off
+#endif
+#ifndef OPT_SPLIT_SCORING
+#define OPT_SPLIT_SCORING 1     // free-choice and sending moves scored apart
+#endif
+#ifndef OPT_HIDE_TLS
+#define OPT_HIDE_TLS 1
+#endif
+#ifndef OPT_BLOCKERS
+#define OPT_BLOCKERS 0          // marks on no winnable line share a table entry
+#endif
+#ifndef OPT_CLOSED_BOARDS
+#define OPT_CLOSED_BOARDS 0     // ignore who won a board that helps nobody
+#endif
+#ifndef OPT_FOUR_WAY
+#define OPT_FOUR_WAY 0          // 4 entries per bucket instead of 2
+#endif
+#define WAYS (OPT_FOUR_WAY ? 4 : 2)
+
 #define FULL 511
 typedef uint64_t u64;
 // 81 squares: boards 0-6 in lo, 7-8 in hi
@@ -33,6 +54,8 @@ typedef struct { u64 h, extra; } Print;
 static uint8_t WINS[512], FILLED[512];
 static uint16_t COMPLETES[512], TWOS[512 * 512];
 static Sq SQUARES[512];                     // every square of a set of boards
+static uint16_t HELPS[512];         // boards still on a line, given the boards a side can't win
+static uint16_t BLOCKERS[19683];    // by pattern: filled squares whose owner no longer matters
 
 static Entry *table;
 static void *table_memory;                   // for free()
@@ -46,9 +69,13 @@ static int abort_all;                       // set to stop every thread
 #ifndef SMALL_BITS
 #define SMALL_BITS 17       // 2^17 buckets of 32 bytes: 4 MB
 #endif
+#ifdef __GNUC__
+__attribute__((aligned(64)))
+#endif
 static Entry small_table[2 << SMALL_BITS];
 static inline Entry *bucket(u64 h, int depth) {
-    return depth > SPLIT ? small_table + 2 * (h & ((1 << SMALL_BITS) - 1)) : table + 2 * (h & (buckets - 1));
+    u64 size = depth > SPLIT ? 1ULL << SMALL_BITS : buckets;
+    return (depth > SPLIT ? small_table : table) + WAYS * (h & (size / (WAYS / 2) - 1));
 }
 
 static inline int board_of(Sq s, int b) {
@@ -123,6 +150,25 @@ static void init_tables(void) {
         }
     for (int m = 0; m < 512; m++)
         for (int c = 8; c >= 0; c--) TERNARY[m] = 3 * TERNARY[m] + (m >> c & 1);
+    for (int dead = 0; dead < 512; dead++)
+        for (int b = 0; b < 9; b++)
+            for (int i = 0; i < 8; i++)
+                if (lines[i] >> b & 1 && !(lines[i] & ~(1 << b) & dead)) HELPS[dead] |= 1 << b;
+    for (int used = 0; used < 512; used++)
+        for (int mine = 0; mine < 512; mine++) {
+            if ((used & mine) != mine) continue;
+            int other = used & ~mine, found = 0;
+            for (int c = 0; c < 9; c++) {
+                if (!(used >> c & 1)) continue;
+                int matters = 0;    // a line through c whose other two lack one colour
+                for (int i = 0; i < 8; i++) {
+                    int rest = lines[i] & ~(1 << c);
+                    if (lines[i] >> c & 1 && !(rest & mine && rest & other)) matters = 1;
+                }
+                if (!matters) found |= 1 << c;
+            }
+            BLOCKERS[pattern(mine, used)] = found;
+        }
 #ifdef UTTT_TRAIN
     for (int p = 0; p < PATTERNS; p++)
         for (int t = 0; t < 8; t++) {
@@ -179,12 +225,28 @@ static inline int same(Entry x, Print f) {
 static inline void store(Entry *e, Print f, int low, int high, int move, int depth) {
     Entry n = {f.h, tag_of(f) | (u64)(low + 1) << 46 | (u64)(high + 1) << 48
                     | (u64)(move + 1) << 50 | (u64)depth << 57};
+#if OPT_FOUR_WAY
+    int worst = 0, worst_depth = -1;
+    for (int i = 0; i < 4; i++) {
+        Entry x = get_entry(&e[i]);
+        if (same(x, f)) { put_entry(&e[i], n); return; }
+        if (i < 3) {        // an empty or old slot, else the smallest subtree
+            int d = live(x.data) ? DEPTH(x.data) : 128;
+            if (d > worst_depth) { worst_depth = d; worst = i; }
+        }
+    }
+    if (depth <= worst_depth) {
+        if (worst_depth < 128) put_entry(&e[3], get_entry(&e[worst]));
+        put_entry(&e[worst], n);
+    } else put_entry(&e[3], n);
+#else
     Entry x = get_entry(&e[0]), y = get_entry(&e[1]);
     if (same(x, f)) put_entry(&e[0], n);
     else if (same(y, f)) put_entry(&e[1], n);
     // slot 0 keeps the bigger subtree
     else if (!live(x.data) || depth <= DEPTH(x.data)) { put_entry(&e[1], x); put_entry(&e[0], n); }
     else put_entry(&e[1], n);
+#endif
 }
 
 // per top level move, for the progress bar
@@ -204,14 +266,38 @@ static __thread Thread thread = {.killers = {-1, -1, -1, -1, -1, -1, -1, -1, -1,
 // search() and looks the thread-local up on every node (slow, above all on Windows).
 static inline Thread *my_thread(void) {
     Thread *th = &thread;
-#ifdef __GNUC__
+#if defined(__GNUC__) && OPT_HIDE_TLS
     __asm__("" : "+r"(th));
 #endif
     return th;
 }
 
+// Makes positions that play the same look the same in the table.
+static inline void normalise(Sq *mine, Sq *theirs, int my_dead, int their_dead, int closed) {
+    Sq taken = {mine->lo | theirs->lo, mine->hi | theirs->hi};
+#if OPT_BLOCKERS
+    for (int boards = FULL & ~closed; boards; boards &= boards - 1) {
+        int b = low_bit(boards), m = board_of(*mine, b);
+        int same_for_both = BLOCKERS[pattern(m, m | board_of(*theirs, b))];
+        add_bits(mine, b, same_for_both);
+        add_bits(theirs, b, same_for_both);
+    }
+#endif
+    int useless = my_dead & their_dead & ~closed;       // only occupancy matters
+#if OPT_CLOSED_BOARDS
+    useless |= closed & ~(HELPS[my_dead] | HELPS[their_dead]);      // nor who won these
+#endif
+    if (useless) {
+        u64 lo = taken.lo & SQUARES[useless].lo, hi = taken.hi & SQUARES[useless].hi;
+        mine->lo |= lo; mine->hi |= hi;
+        theirs->lo |= lo; theirs->hi |= hi;
+    }
+}
+
 // probe ahead up to this filled (0 = off)
+#ifndef LOOK_AHEAD
 #define LOOK_AHEAD 65
+#endif
 // Does the table show `move` reaches beta?
 static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int closed, int move, int beta) {
     int b = move / 9, c = move % 9, bit = 1 << b;
@@ -229,17 +315,13 @@ static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int close
     } else if (!WINS[FULL & ~m]) their_dead |= bit;
     if (!WINS[FULL & ~my_dead] && !WINS[FULL & ~their_dead]) return 0 >= beta;
     int depth = __builtin_popcountll(mine.lo | theirs.lo) + __builtin_popcountll(mine.hi | theirs.hi);
-    int useless = my_dead & their_dead & ~closed;
-    if (useless) {
-        u64 lo = (mine.lo | theirs.lo) & SQUARES[useless].lo, hi = (mine.hi | theirs.hi) & SQUARES[useless].hi;
-        mine.lo |= lo; mine.hi |= hi; theirs.lo |= lo; theirs.hi |= hi;
-    }
+    normalise(&mine, &theirs, my_dead, their_dead, closed);
     int target = closed >> c & 1 ? -1 : c;
     u64 a = theirs.lo, b_key = mine.lo;     // child is opponent's view
     u64 c_key = theirs.hi | mine.hi << 18 | (u64)(target + 1) << 36;
     Print f = fingerprint(a, b_key, c_key);
     Entry *e = bucket(f.h, depth);
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < WAYS; i++) {
         Entry x = get_entry(&e[i]);
         if (same(x, f)) return -((int)(x.data >> 48 & 3) - 1) >= beta;
     }
@@ -271,12 +353,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
 
     Sq taken = {mine.lo | theirs.lo, mine.hi | theirs.hi};
     Sq k_mine = mine, k_theirs = theirs;
-    int useless = my_dead & their_dead & ~closed;
-    if (useless) {      // only occupancy matters
-        u64 lo = taken.lo & SQUARES[useless].lo, hi = taken.hi & SQUARES[useless].hi;
-        k_mine.lo |= lo; k_mine.hi |= hi;
-        k_theirs.lo |= lo; k_theirs.hi |= hi;
-    }
+    normalise(&k_mine, &k_theirs, my_dead, their_dead, closed);
     u64 a = k_mine.lo, b_key = k_theirs.lo;
     u64 c_key = k_mine.hi | k_theirs.hi << 18 | (u64)(target + 1) << 36;
     Print f = fingerprint(a, b_key, c_key);
@@ -285,7 +362,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
 
     int low = -1, high = 1, first = -1;
     u64 found = 0;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < WAYS; i++) {
         Entry x = get_entry(&e[i]);
         if (same(x, f)) {
             found = x.data;
@@ -329,6 +406,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
                 return 1;
             }
         }
+#if OPT_SPLIT_SCORING
         int twos = TWOS[m << 9 | used];
         int here = pattern(m, used);
         const int16_t *play = &W_PLAY(here, 0);
@@ -353,7 +431,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
 #endif
             int packed = score * 128 + move;
             scored[count++] = packed;
-            top = packed > top ? packed : top;
+            if (OPT_LAZY_SORT) top = packed > top ? packed : top;
         }
         for (; sends; sends &= sends - 1) {
             int c = low_bit(sends), move = b * 9 + c;
@@ -372,16 +450,56 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
 #endif
             int packed = score * 128 + move;
             scored[count++] = packed;
-            top = packed > top ? packed : top;
+            if (OPT_LAZY_SORT) top = packed > top ? packed : top;
         }
+#else
+        int twos = TWOS[m << 9 | used];
+        int here = pattern(m, used);
+        for (int free = FULL & ~used; free; free &= free - 1) {
+            int c = low_bit(free), move = b * 9 + c;
+            int won = COMPLETES[m] >> c & 1;
+            int closes = won || (used | 1 << c) == FULL;
+            int score = SCALE * (200 * won + 40 * (twos >> c & 1)) + W_PLAY(here, c);
+            int sent = -1, is_free = 0;
+            if ((closes ? closed | 1 << b : closed) >> c & 1) {     // free choice
+                if (threat_boards) {
+                    if (threat_boards & ~(1 << b)) continue;
+                    if (!closes && (threat[b] & ~(1 << c))) continue;
+                }
+                score += W_FREE - SCALE * 200;
+                is_free = 1;
+            } else {
+                if (b == c) {
+                    if (threat[b] & ~(1 << c)) continue;
+                    score += SCALE * 10 + W_SAME;
+                } else if (threat[c]) continue;
+                int reply = board_of(taken, c);
+                // opponent's view; include this move
+                sent = pattern(board_of(theirs, c), b == c ? reply | 1 << c : reply);
+                score += W_SEND(sent) - SCALE * 10 * (9 - FILLED[reply]);
+                // moves allowing a threat first: searches less
+                if (COMPLETES[board_of(theirs, c)] & ~board_of(taken, c) & ~(b == c ? 1 << c : 0)) score += SCALE * 12;
+            }
+            if (move == last) score += SCALE * 10 + W_KILLER;
+            if (move == first) score += 1 << 22;
+#ifdef UTTT_TRAIN
+            parts[move] = (Parts){here, c, sent, is_free, !is_free && b == c, move == last};
+#endif
+            (void)sent, (void)is_free;
+            int packed = score * 128 + move;
+            scored[count++] = packed;
+            if (OPT_LAZY_SORT) top = packed > top ? packed : top;
+        }
+#endif
     }
     if (!count) {       // every move loses
         store(e, f, -1, -1, -1, depth);
         return -1;
     }
 
+    if (!OPT_LAZY_SORT) sort_moves(scored, count);
     if (depth <= LOOK_AHEAD) {
-        sort_moves(scored, count);
+        if (OPT_LAZY_SORT) sort_moves(scored, count);
         for (int i = 0; i < count; i++) {
             int move = scored[i] & 127;
             th->probes++;
@@ -394,8 +512,8 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
     }
     int at = low > alpha ? low : alpha, best = -2, best_move = -1;
     for (int i = 0; i < count; i++) {
-        if (i == 1) sort_moves(scored, count);     // the first move usually cuts
-        int move = (i ? scored[i] : top) & 127, b = move / 9, c = move % 9, bit = 1 << b;
+        if (OPT_LAZY_SORT && i == 1) sort_moves(scored, count);    // the first move usually cuts
+        int move = (i || !OPT_LAZY_SORT ? scored[i] : top) & 127, b = move / 9, c = move % 9, bit = 1 << b;
         Sq nm = mine, nt = theirs;
         add_bits(&nm, b, 1ULL << c);
         int new_won = my_won, new_closed = closed, dead = my_dead, other_dead = their_dead;

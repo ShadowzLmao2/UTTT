@@ -67,10 +67,32 @@ def find_gcc() -> bool:
     return False
 
 
+SPEEDUPS = ("lazy_sort", "split_scoring", "hide_tls", "small_table_mb",
+            "blockers", "closed_boards", "four_way",
+            "look_ahead", "small_from")
+
+
+def speedups() -> "dict[str, int]":
+    # config.py's switches; UTTT_SPEEDUPS="name=1 ..." overrides them.
+    import config
+    values = {name: int(getattr(config, name)) for name in SPEEDUPS}
+    for item in os.environ.get("UTTT_SPEEDUPS", "").split():
+        name, value = item.split("=")
+        values[name] = int(value)
+    return values
+
+
+def speedup_flags() -> "list[str]":
+    values = speedups()
+    bits = {1: 15, 2: 16, 4: 17, 8: 18, 16: 19}[values.pop("small_table_mb")]
+    fixed = [f"-DSMALL_BITS={bits}", f"-DLOOK_AHEAD={values.pop('look_ahead')}", f"-DSPLIT={values.pop('small_from')}"]
+    return fixed + [f"-DOPT_{name.upper()}={value}" for name, value in values.items()]
+
+
 def build() -> None:
     # Profile-guided: build, solve some positions, rebuild.
     extra = ["-static"] if os.name == "nt" else ["-fPIC"]
-    command = ["gcc", "-O3", "-march=native", "-s", "-shared", "-pthread", "-DUTTT_LIB", *extra,
+    command = ["gcc", "-O3", "-march=native", "-s", "-shared", "-pthread", "-DUTTT_LIB", *extra, *speedup_flags(),
                os.path.join(CORE, "uttt.c")]
     with tempfile.TemporaryDirectory() as folder:
         # Build in the temp folder; passing a Windows path to gcc fails.
