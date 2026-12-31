@@ -1,0 +1,32 @@
+
+1 solve (best of 3)
+version                         seconds   faster     positions
+your settings                      8.86    +0.0%   128,233,396
+blockers on                       10.48   -15.5%   127,190,674
+closed_boards on                   9.22    -3.9%   126,105,259
+four_way on                        9.27    -4.4%   128,780,614
+all new switches on               11.43   -22.5%   126,975,575
+all new, 2 MB table               11.22   -21.1%   130,884,619
+
+12 solves at once (best of 3)
+version                         seconds   faster     positions
+your settings                     18.57    +0.0%   128,233,396
+blockers on                       21.32   -12.9%   127,190,674
+closed_boards on                  18.80    -1.2%   126,105,259
+four_way on                       18.66    -0.5%   128,780,614
+all new switches on               21.85   -15.0%   126,975,575
+all new, 2 MB table               20.03    -7.3%   130,884,619
+
+1 solve on 12 threads (best of 3)
+version                         seconds   faster     positions
+your settings                      3.37    +0.0%   220,855,996
+blockers on                        3.70    -8.9%   198,302,496
+closed_boards on                   3.27    +3.0%   212,189,053
+four_way on                        3.38    -0.4%   224,742,484
+all new switches on                4.21   -20.0%   228,125,252
+all new, 2 MB table                4.42   -23.7%   236,285,837
+
+solves finished per second with your settings
+  6 at once:      220
+  9 at once:      279
+ 12 at once:      313

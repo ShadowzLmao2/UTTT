@@ -117,11 +117,11 @@ def window_size(small: bool) -> tuple[int, int]:
 def px(size: float) -> int:
     return max(1, round(size * SCALE))
 
-
 @lru_cache(maxsize=32)
 def get_font(size: int) -> pygame.font.Font:
-    # A system font (even spacing); they run larger, hence 0.75.
-    return pygame.font.SysFont("segoeui,helveticaneue,arial,dejavusans", round(size * 0.75))
+    # Verdana's capital I has bars, so it isn't read as an l. It is a wide font
+    # that runs large, hence 0.66.
+    return pygame.font.SysFont("verdana,dejavusansmono", round(size * 0.66))
 
 
 # Screen area of small board 0-8.
@@ -963,10 +963,7 @@ def draw_settings(screen: pygame.Surface, game: Game, blind: bool, dark: bool, h
             for i, part in enumerate(parts):
                 cap: pygame.Rect = pygame.Rect(box.x + px(212) + i * (wide + px(4)), y + px(2), wide, px(23))
                 pygame.draw.rect(screen, FAINT, cap, px(1), border_radius=px(5))
-                font: pygame.font.Font = get_font(px(20))
-                if part == "I":     # barred, so not read as l
-                    font = pygame.font.SysFont("consolas,couriernew,dejavusansmono", round(px(20) * 0.75))
-                keys: pygame.Surface = font.render(part, True, INK)
+                keys: pygame.Surface = get_font(px(20)).render(part, True, INK)
                 screen.blit(keys, keys.get_rect(center=cap.center))
 
     def row(name: str, shortcut: str, key: int, state: str, on: bool = False) -> None:

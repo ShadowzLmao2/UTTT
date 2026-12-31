@@ -330,6 +330,7 @@ Possible positions after each turn. Positions that match after rotating, flippin
 | 8 | 30,286,965 |
 | 9 | 228,174,997 |
 | 10 | 1,662,247,775 |
+15 is estimated to be 20 trillion
 
 ## Files
 
