@@ -1,47 +1,29 @@
 
 1 solve (best of 3)
 version                         seconds   faster     positions
-your settings                      8.93    +0.0%   128,233,396
-small table 1 MB                   8.57    +4.3%   135,060,199
-small table 2 MB                   8.69    +2.8%   130,965,721
-small table 8 MB                  11.30   -21.0%   125,367,029
-look_ahead 0                       8.92    +0.1%   152,482,009
-look_ahead 71                     10.12   -11.7%   116,342,867
-small_from 63                      7.46   +19.8%   129,302,534
-small_from 71                     11.41   -21.7%   124,966,650
-all new, 2 MB table               11.46   -22.1%   130,884,619
-main table 1.5M entries            9.18    -2.7%   128,242,615
-main table 6M entries              9.38    -4.8%   128,232,208
+your settings                      6.68    +0.0%   129,302,534
+small_from 59                      6.32    +5.7%   129,926,592
+small table 1 MB, small_from 59     6.65    +0.5%   143,786,780
+small table 2 MB, small_from 59     6.56    +1.8%   138,676,483
+small table 1 MB, small_from 63     6.86    -2.7%   138,732,649
 
 12 solves at once (best of 3)
 version                         seconds   faster     positions
-your settings                     19.24    +0.0%   128,233,396
-small table 1 MB                  14.75   +30.4%   135,060,199
-small table 2 MB                  16.74   +15.0%   130,965,721
-small table 8 MB                  21.80   -11.7%   125,367,029
-look_ahead 0                      20.25    -5.0%   152,482,009
-look_ahead 71                     24.19   -20.5%   116,342,867
-small_from 63                     19.30    -0.3%   129,302,534
-small_from 71                     21.36    -9.9%   124,966,650
-all new, 2 MB table               22.27   -13.6%   130,884,619
-main table 1.5M entries           19.63    -2.0%   128,242,615
-main table 6M entries             21.16    -9.1%   128,232,208
+your settings                     14.80    +0.0%   129,302,534
+small_from 59                     13.89    +6.6%   129,926,592
+small table 1 MB, small_from 59    11.09   +33.4%   143,786,780
+small table 2 MB, small_from 59    11.47   +29.0%   138,676,483
+small table 1 MB, small_from 63    11.23   +31.8%   138,732,649
 
 1 solve on 12 threads (best of 3)
 version                         seconds   faster     positions
-your settings                      3.36    +0.0%   206,183,366
-small table 1 MB                   3.49    -3.7%   235,057,800
-small table 2 MB                   3.34    +0.6%   226,099,900
-small table 8 MB                   3.40    -1.2%   211,291,895
-look_ahead 0                       3.28    +2.6%   250,153,314
-look_ahead 71                      3.99   -15.7%   185,783,949
-small_from 63                      2.98   +12.9%   229,415,909
-small_from 71                      3.96   -15.1%   195,651,035
-all new, 2 MB table                4.38   -23.3%   236,115,900
-main table 1.5M entries            3.28    +2.6%   210,701,830
-main table 6M entries              3.37    -0.3%   209,420,033
+your settings                      2.65    +0.0%   227,006,659
+small_from 59                      2.56    +3.2%   192,664,967
+small table 1 MB, small_from 59     2.97   -11.0%   280,220,678
+small table 2 MB, small_from 59     2.85    -7.1%   258,257,466
+small table 1 MB, small_from 63     2.96   -10.5%   272,896,491
 
 solves finished per second with your settings
-  6 at once:      198
-  9 at once:      263
- 12 at once:      296
+  6 at once:      354
+  9 at once:      380
+ 12 at once:      416
