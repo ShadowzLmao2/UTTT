@@ -69,16 +69,20 @@ static int abort_all;                       // set to stop every thread
 #ifndef SPLIT
 #define SPLIT 67            // fill level that goes there
 #endif
+#ifndef ALONE_BITS
+#define ALONE_BITS 15       // 1 MB, for a solve on one thread
+#endif
 #ifndef SMALL_BITS
-#define SMALL_BITS 17       // 2^17 buckets of 32 bytes: 4 MB
+#define SMALL_BITS 17       // 2^17 buckets of 32 bytes: 4 MB, when threads share one solve
 #endif
 #ifdef __GNUC__
 __attribute__((aligned(64)))
 #endif
-static Entry small_table[2 << SMALL_BITS];
+static Entry small_table[2 << (SMALL_BITS > ALONE_BITS ? SMALL_BITS : ALONE_BITS)];
+static u64 small_mask = (1ULL << ALONE_BITS) - 1;       // buckets in use, less one
 static inline Entry *bucket(u64 h, int depth) {
-    u64 size = depth > SPLIT ? 1ULL << SMALL_BITS : buckets;
-    return (depth > SPLIT ? small_table : table) + WAYS * (h & (size / (WAYS / 2) - 1));
+    if (depth > SPLIT) return small_table + WAYS * (h & (small_mask / (WAYS / 2)));
+    return table + WAYS * (h & (buckets / (WAYS / 2) - 1));
 }
 
 static inline int board_of(Sq s, int b) {
@@ -626,6 +630,11 @@ EXPORT void uttt_peek(u64 *out) {
 }
 
 // Set WEIGHTS. 0 if count is wrong.
+// A smaller table suits many separate solves; a bigger one, threads sharing a solve.
+EXPORT void uttt_set_shared(int shared) {
+    small_mask = (1ULL << (shared ? SMALL_BITS : ALONE_BITS)) - 1;
+}
+
 EXPORT int uttt_set_weights(const int16_t *values, int count) {
     if (count != WEIGHTS) return 0;
     memcpy(weights, values, sizeof weights);

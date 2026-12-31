@@ -162,23 +162,20 @@ def variants() -> "list[tuple[str, str]]":
     now: dict[str, int] = build_solver.speedups()
     found: list[tuple[str, str]] = [("your settings", "")]
     for name in build_solver.SPEEDUPS:
-        if name == "small_table_mb":
-            found += [(f"small table {mb} MB", f"{name}={mb}") for mb in (1, 2, 4, 8) if mb != now[name]]
+        if name in ("small_table_mb", "small_table_alone_mb"):
+            kind: str = "shared" if name == "small_table_mb" else "alone"
+            found += [(f"small table {kind} {mb} MB", f"{name}={mb}") for mb in (1, 2, 4, 8) if mb != now[name]]
         elif name == "blockers_upto":
             found += [(f"blockers up to {depth} filled", f"blockers=1 {name}={depth}") for depth in (62, 70)]
         elif name in ("look_ahead", "small_from"):
-            values = (0, 71) if name == "look_ahead" else (55, 59, 67)
+            values = (0, 71) if name == "look_ahead" else (55, 59, 63)
             found += [(f"{name} {value}", f"{name}={value}") for value in values if value != now[name]]
         elif name != "hide_tls" or os.name != "nt":
             found.append((f"{name} {'off' if now[name] else 'on'}", f"{name}={1 - now[name]}"))
     if not any(now[name] for name in NEW):
         everything: str = " ".join(f"{name}=1" for name in NEW)
         found.append(("all new switches on", everything))
-        found.append(("all new, 2 MB table", everything + " small_table_mb=2"))
-    for start in sorted({59, now["small_from"]}):
-        for mb in (1, 2):
-            if mb != now["small_table_mb"] and (start != now["small_from"] or mb == 1):
-                found.append((f"small table {mb} MB, small_from {start}", f"small_table_mb={mb} small_from={start}"))
+        found.append(("all new, 2 MB table", everything + " small_table_alone_mb=2"))
     # sg.MAX_TABLE, set when timing rather than when building
     found += [(f"main table {entries / 1e6:g}M entries", f"table={entries}") for entries in (1_500_000, 6_000_000)]
     return found

@@ -16,13 +16,14 @@ more_cache: bool = False # remember repeated results: more memory, slightly fast
 lazy_sort: bool = True      # tested (with the next two): 23% faster
 split_scoring: bool = True  # tested
 hide_tls: bool = True       # tested; only matters on Linux
-small_table_mb: int = 4     # table for late positions: 1, 2, 4, 8 or 16
+small_table_mb: int = 4     # table for late positions when threads share a solve: 1, 2, 4, 8 or 16
+small_table_alone_mb: int = 1   # the same, for a solve on one thread (hardPos.py runs many)
 blockers: bool = False      # marks on no winnable line count as the same position (slower so far)
 blockers_upto: int = 81     # only do that up to this many filled
 closed_boards: bool = False # ignore who won a board that can't help its winner
 four_way: bool = False      # new: 4 table entries per slot instead of 2
 look_ahead: int = 65        # check the table for a winning reply up to this many filled (0: never)
-small_from: int = 63        # fuller positions than this use the small table (tested: was 67)
+small_from: int = 59        # fuller positions than this use the small table (tested: was 63)
 
 
 # Moves the GUI's computer follows, from the start, in README notation. First match wins.

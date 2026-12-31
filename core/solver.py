@@ -615,11 +615,18 @@ def solve_parallel(game: Game, cores: int = DEFAULT_CORES) -> tuple[int, Move]:
         moves = [move for move in moves if move in kept]
 
     if sg.shared:
-        for goal in (1, 0):     # win first, then draw
-            found: Move | None = _split(game, moves, goal, cores)
-            if found:
-                return goal, found
-        return -1, moves[0]
+        set_shared = getattr(sg, "set_shared", None)    # bigger small table while threads share it
+        if set_shared:
+            set_shared(1)
+        try:
+            for goal in (1, 0):     # win first, then draw
+                found: Move | None = _split(game, moves, goal, cores)
+                if found:
+                    return goal, found
+            return -1, moves[0]
+        finally:
+            if set_shared:
+                set_shared(0)
 
     for goal in (1, 0):     # win first, then draw
         for move in moves:

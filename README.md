@@ -294,9 +294,10 @@ While the game so far matches the start of a line, the AI plays its next move. T
 | `small_optimizations` | Small speedups that need no extra memory, in `rate_moves.py --openings`. On by default |
 | `more_cache` | Keeps repeated results in memory: a few hundred KB more for a 4-move listing, to save hundredths of a second. Off by default |
 | `lazy_sort`, `split_scoring`, `hide_tls` | C solver speed-ups that have been timed. On by default |
-| `small_table_mb` | C solver's table for late positions (1, 2, 4, 8 or 16). 4 by default |
+| `small_table_mb` | C solver's table for late positions when threads share a solve (1, 2, 4, 8 or 16). 4 by default |
+| `small_table_alone_mb` | The same for a solve on one thread. 1 by default |
 | `blockers`, `closed_boards`, `four_way` | New C solver speed-ups, off until timed |
-| `look_ahead`, `small_from`, `blockers_upto` | C solver numbers to experiment with. 65, 63 and 81 by default |
+| `look_ahead`, `small_from`, `blockers_upto` | C solver numbers to experiment with. 65, 59 and 81 by default |
 
 After changing a C solver setting, run `python build_solver.py` again.
 

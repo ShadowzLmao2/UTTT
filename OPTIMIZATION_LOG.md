@@ -2,6 +2,15 @@
 
 Notes for later changes to the solver. Newest first.
 
+## 2026-12-31: small table sized per case, `small_from` 59
+
+Your test: `small_from` 59 was faster than 63 by 6% (1 solve), 7% (12 at once)
+and 3% (12 threads). A 1 MB small table with it was 33% faster with 12 solves at
+once but 11% slower with 12 threads on one solve. So a solve on one thread now
+uses 1 MB (`small_table_alone_mb`) and threads sharing one use 4 MB
+(`small_table_mb`), set by `solve_parallel`. Node counts match the builds you
+timed; the switching itself costs one memory read per late position.
+
 ## 2026-12-30: three more ideas tried, none kept (code not added)
 
 One solve, Claude's machine, best of 3, against the defaults:
