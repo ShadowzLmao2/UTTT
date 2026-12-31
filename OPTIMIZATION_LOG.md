@@ -565,3 +565,27 @@ It was the only file in run that is not run on its own.
 ## 2026-12-26: board numbers are coloured text
 
 Replaced the highlight behind each number with a font colour.
+
+## 2026-12-31: learned win/draw/loss odds (run/learn.py)
+
+Why: the eval bar often favoured a player in games that ended drawn. Also measured: the
+train_early_ai weights (381,125 games) predict results worse than always saying "even"
+(squared error 1.01 against 0.72).
+
+New model: 25 inputs (big-board facts and a 2 and 4 move search), 16 hidden values,
+chances of loss, draw and win. Starting weights were fitted on 8,792 solved games.
+On held-out games: squared error 0.60; log loss 0.99 (1.09 for blind guessing). Early
+positions stay near even; it gets sharper later in the game.
+
+As a player, 200 games judged by the solver at 36 open: scores 61% against search depth 4
+(40 games), 41% against depth 6, 34% against depth 8. So about depth 5.
+
+600 more games of training here did not measurably change accuracy, so expect slow gains.
+
+GUI: Eval Bar setting (B), AI Style setting (S); finished games against the AI are
+filed in data/played.txt for the next training run. Both settings are switches, so the
+old bar and AI are one key away.
+
+## 2026-12-31: look_ahead 61, 63, 67, 69 (not kept)
+
+Single solves here: 61 +2.8%, 63 +1.6%, 67 0%, 69 -5.4% in time. Within noise or worse.

@@ -87,6 +87,8 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | I | Choose what the AI plays: O, then X, then both, then off |
 | + / - | Change how many moves ahead the AI and the evaluations look (1 to 20; starts at 14, and each 2 more is about 10 times slower) |
 | H | Hints on or off |
+| B | Eval bar: learned win/draw/loss odds, or the search's number |
+| S | AI style: Search or Learned |
 | T | Top left on or off |
 | A | Auto draw on or off |
 | D | Dark mode |
@@ -104,6 +106,8 @@ The buttons on the right are for playing. The settings screen (Esc) has the comp
 
 A move the solver has no answer for yet shows an evaluation from -1 to 1: above 0 is good for X, below 0 is good for O. It comes from looking ahead as far as the depth setting (14 to start with; evaluations round odd numbers up). On the board, each number is written in the color of the player it favors, stronger the further it is from 0. The depth reached so far is shown beside it. The bar stretches small leads so they can be seen, so go by the number for how big one is. Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0. What is found in later positions is passed back to the moves that led there, so it is still shown after an undo.
 
+Until a result is proven, the bar at the side shows chances from the learned AI instead: **O**, **Draw** and **X**, the likely result with good play from here. Early in a game all three are close, because nobody knows yet. B switches back to the search's number.
+
 ### Top left
 
 With top left on, only one of each set of rotated or mirrored moves is highlighted. If you play one of the others early on, a **Rotate Board** button turns the board so your move is on the highlighted square.
@@ -113,6 +117,18 @@ With top left on, only one of each set of rotated or mirrored moves is highlight
 - The AI looks `AI_DEPTH` moves ahead (14 to start with, set at the top of `gui.py`).
 - Once 30 or fewer squares are open, it solves exactly if it can within 5 seconds.
 - Undo goes back to your own turn, and redo goes forward to it.
+- **AI Style** (S): Search is the usual AI. Learned uses a small neural net, about as strong as the search at depth 5, until 30 squares are open.
+- Finished games against the AI are saved in `data/played.txt`, and the learned AI studies them the next time you train it.
+
+### The learning AI
+
+```
+python run/learn.py                        # play itself and learn, until Q
+python run/learn.py train --minutes 30
+python run/learn.py match 100 --depth 6    # learned AI against the search AI
+```
+
+It plays itself to 36 open squares, the exact solver says who wins with perfect play, and the net moves toward that. To watch two AIs in the window, set AI Plays to Both. Weights are in `data/odds.json`.
 - When the AI plays both sides, undoing, redoing or clicking the history switches it off.
 - Turn hints off (H) so the results do not give the answers away.
 
@@ -355,7 +371,8 @@ Possible positions after each turn. Positions that match after rotating, flippin
 | `run/build_table.py` | Build a table of best moves |
 | `run/hardPos.py`, `run/retest.py` | Records, and shortening their codes |
 | `run/benchmark.py` | Timing and correctness tests |
-| `run/train.py`, `run/train_early_ai.py` | Training |
+| `run/learn.py` | The learning AI: odds, training and matches |
+| `run/train.py`, `run/train_early_ai.py` | Older training |
 | `core/config.py` | Settings |
 | `OPTIMIZATION_LOG.md` | Notes on past speed changes |
 
