@@ -2,6 +2,27 @@
 
 Notes for later changes to the solver. Newest first.
 
+## 2026-12-30: `small_from` 63 turned on; lower values worth timing
+
+Your full test: `small_from` 63 was 20% faster for one solve, 13% on 12 threads
+and the same with 12 at once, so it is now the default (was 67). A 1 MB small
+table was 30% faster with 12 at once, 4% faster alone, 4% slower on 12 threads;
+2 MB was +15%, +3%, +1%. The table size stays 4 MB until the pair is timed.
+`look_ahead` 0 or 71 and other main table sizes: no real gain.
+
+Claude's 2-core machine (noisy; its cache differs from yours), against 63:
+
+| Version | 1 solve | 2 at once |
+| --- | --- | --- |
+| `small_from` 55 | +3% | +12% |
+| `small_from` 59 | +13% to +21% | -32% to +1% (noise) |
+| `small_from` 59, 1 MB table | +18% to +23% | -8% to +22% |
+| reworked `closed_boards` | -19% | -8% |
+| reworked `blockers` (any limit) | -18% to -35% | -2% to -20% |
+
+`closed_boards` now searches 3-5% fewer positions but still did not pay for
+itself here. `blockers` is not worth more work.
+
 ## 2026-12-30: second try at the failed switches (not timed yet)
 
 - `closed_boards`: now ignores the winner whenever the board is on none of the
