@@ -589,3 +589,10 @@ old bar and AI are one key away.
 ## 2026-12-31: look_ahead 61, 63, 67, 69 (not kept)
 
 Single solves here: 61 +2.8%, 63 +1.6%, 67 0%, 69 -5.4% in time. Within noise or worse.
+
+## 2026-12-31: hand move-ordering numbers tuned (no change)
+
+Tried each of the seven numbers in the move score about 40% lower and 60% higher
+(win board 200, two in a row 40, free choice -200, same board 10, room 10, threat 12,
+killer 10), counting positions on 338 solves. All 14 changes searched more, from +0.5%
+to +55%. The current numbers stay.
