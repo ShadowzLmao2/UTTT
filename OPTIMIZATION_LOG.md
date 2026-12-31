@@ -2,6 +2,21 @@
 
 Notes for later changes to the solver. Newest first.
 
+## 2026-12-30: new switches timed on your computer, none kept
+
+Change in speed against the defaults (negative is slower):
+
+| Version | 1 solve | 12 at once | 1 solve on 12 threads |
+| --- | --- | --- | --- |
+| `blockers` | -16% | -13% | -9% |
+| `closed_boards` | -4% | -1% | +3% (about the noise) |
+| `four_way` | -4% | -1% | -0% |
+
+`blockers` searched under 1% fewer positions on one core, far too few to pay for
+its cost. All three stay off. Solves per second: 220 with 6 at once, 279 with 9,
+313 with 12, so keep using all 12. Table sizes, `look_ahead` and `small_from`
+are still to be timed.
+
 ## 2026-12-30: every speed-up is a switch; new ones waiting to be timed
 
 Switches are at the end of `core/config.py`. Rebuild after changing one.
