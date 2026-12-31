@@ -69,7 +69,7 @@ def find_gcc() -> bool:
 
 SPEEDUPS = ("lazy_sort", "split_scoring", "hide_tls", "small_table_mb",
             "blockers", "closed_boards", "four_way",
-            "look_ahead", "small_from")
+            "look_ahead", "small_from", "blockers_upto")
 
 
 def speedups() -> "dict[str, int]":
@@ -85,7 +85,8 @@ def speedups() -> "dict[str, int]":
 def speedup_flags() -> "list[str]":
     values = speedups()
     bits = {1: 15, 2: 16, 4: 17, 8: 18, 16: 19}[values.pop("small_table_mb")]
-    fixed = [f"-DSMALL_BITS={bits}", f"-DLOOK_AHEAD={values.pop('look_ahead')}", f"-DSPLIT={values.pop('small_from')}"]
+    fixed = [f"-DSMALL_BITS={bits}", f"-DLOOK_AHEAD={values.pop('look_ahead')}", f"-DSPLIT={values.pop('small_from')}",
+             f"-DBLOCKERS_UPTO={values.pop('blockers_upto')}"]
     return fixed + [f"-DOPT_{name.upper()}={value}" for name, value in values.items()]
 
 

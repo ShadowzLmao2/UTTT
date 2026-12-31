@@ -132,7 +132,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # (open squares, positions, seed)
 SETS = ((32, 200, 102), (34, 200, 103), (36, 80, 104), (38, 24, 105))
 SPLIT_SETS = ((38, 24, 105), (40, 16, 106))      # big enough to share between cores
-NEW = ("blockers", "closed_boards", "four_way")
+NEW = ("blockers", "closed_boards")
 
 
 def speed_worker(split: bool) -> None:
@@ -164,6 +164,8 @@ def variants() -> "list[tuple[str, str]]":
     for name in build_solver.SPEEDUPS:
         if name == "small_table_mb":
             found += [(f"small table {mb} MB", f"{name}={mb}") for mb in (1, 2, 4, 8) if mb != now[name]]
+        elif name == "blockers_upto":
+            found += [(f"blockers up to {depth} filled", f"blockers=1 {name}={depth}") for depth in (62, 70)]
         elif name in ("look_ahead", "small_from"):
             values = (0, 71) if name == "look_ahead" else (63, 71)
             found += [(f"{name} {value}", f"{name}={value}") for value in values if value != now[name]]

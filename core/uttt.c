@@ -34,8 +34,11 @@ static int low_bit(unsigned x) { unsigned long i; _BitScanForward(&i, x); return
 #ifndef OPT_BLOCKERS
 #define OPT_BLOCKERS 0          // marks on no winnable line share a table entry
 #endif
+#ifndef BLOCKERS_UPTO
+#define BLOCKERS_UPTO 81        // only for positions with up to this many filled
+#endif
 #ifndef OPT_CLOSED_BOARDS
-#define OPT_CLOSED_BOARDS 0     // ignore who won a board that helps nobody
+#define OPT_CLOSED_BOARDS 0     // ignore who won a board that can't help its winner
 #endif
 #ifndef OPT_FOUR_WAY
 #define OPT_FOUR_WAY 0          // 4 entries per bucket instead of 2
@@ -273,19 +276,25 @@ static inline Thread *my_thread(void) {
 }
 
 // Makes positions that play the same look the same in the table.
-static inline void normalise(Sq *mine, Sq *theirs, int my_dead, int their_dead, int closed) {
+static inline void normalise(Sq *mine, Sq *theirs, int my_dead, int their_dead, int closed, int depth) {
+    (void)depth;
     Sq taken = {mine->lo | theirs->lo, mine->hi | theirs->hi};
 #if OPT_BLOCKERS
-    for (int boards = FULL & ~closed; boards; boards &= boards - 1) {
-        int b = low_bit(boards), m = board_of(*mine, b);
-        int same_for_both = BLOCKERS[pattern(m, m | board_of(*theirs, b))];
-        add_bits(mine, b, same_for_both);
-        add_bits(theirs, b, same_for_both);
-    }
+    if (depth <= BLOCKERS_UPTO)
+        for (int boards = FULL & ~closed; boards; boards &= boards - 1) {
+            int b = low_bit(boards), m = board_of(*mine, b), used = m | board_of(*theirs, b);
+            if (FILLED[used] < 5) continue;     // too empty to have any
+            int same_for_both = BLOCKERS[pattern(m, used)];
+            add_bits(mine, b, same_for_both);
+            add_bits(theirs, b, same_for_both);
+        }
 #endif
     int useless = my_dead & their_dead & ~closed;       // only occupancy matters
 #if OPT_CLOSED_BOARDS
-    useless |= closed & ~(HELPS[my_dead] | HELPS[their_dead]);      // nor who won these
+    // Nor who won a board on none of the winner's remaining lines: count it as drawn.
+    // A closed board that a side is not dead on was won by that side.
+    if (closed)
+        useless |= closed & ((~my_dead & ~HELPS[my_dead]) | (~their_dead & ~HELPS[their_dead]));
 #endif
     if (useless) {
         u64 lo = taken.lo & SQUARES[useless].lo, hi = taken.hi & SQUARES[useless].hi;
@@ -315,7 +324,7 @@ static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int close
     } else if (!WINS[FULL & ~m]) their_dead |= bit;
     if (!WINS[FULL & ~my_dead] && !WINS[FULL & ~their_dead]) return 0 >= beta;
     int depth = __builtin_popcountll(mine.lo | theirs.lo) + __builtin_popcountll(mine.hi | theirs.hi);
-    normalise(&mine, &theirs, my_dead, their_dead, closed);
+    normalise(&mine, &theirs, my_dead, their_dead, closed, depth);
     int target = closed >> c & 1 ? -1 : c;
     u64 a = theirs.lo, b_key = mine.lo;     // child is opponent's view
     u64 c_key = theirs.hi | mine.hi << 18 | (u64)(target + 1) << 36;
@@ -353,11 +362,11 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
 
     Sq taken = {mine.lo | theirs.lo, mine.hi | theirs.hi};
     Sq k_mine = mine, k_theirs = theirs;
-    normalise(&k_mine, &k_theirs, my_dead, their_dead, closed);
+    int depth = __builtin_popcountll(taken.lo) + __builtin_popcountll(taken.hi);   // squares filled
+    normalise(&k_mine, &k_theirs, my_dead, their_dead, closed, depth);
     u64 a = k_mine.lo, b_key = k_theirs.lo;
     u64 c_key = k_mine.hi | k_theirs.hi << 18 | (u64)(target + 1) << 36;
     Print f = fingerprint(a, b_key, c_key);
-    int depth = __builtin_popcountll(taken.lo) + __builtin_popcountll(taken.hi);   // squares filled
     Entry *e = bucket(f.h, depth);
 
     int low = -1, high = 1, first = -1;

@@ -2,6 +2,18 @@
 
 Notes for later changes to the solver. Newest first.
 
+## 2026-12-30: second try at the failed switches (not timed yet)
+
+- `closed_boards`: now ignores the winner whenever the board is on none of the
+  winner's own remaining lines (before: neither side's), so more positions share
+  an entry. Skipped when no board is closed.
+- `blockers`: boards with under 5 filled squares are skipped (they can't have
+  such a mark: same positions searched, less work). New `blockers_upto` limits it
+  to emptier positions, where a shared entry saves a bigger search; the test tries
+  62 and 70. It only cut positions by under 1%, so it may well stay slower.
+- `four_way`: not changed. It searched no fewer positions, so there is nothing to
+  gain.
+
 ## 2026-12-30: new switches timed on your computer, none kept
 
 Change in speed against the defaults (negative is slower):
