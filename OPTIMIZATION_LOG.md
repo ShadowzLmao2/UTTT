@@ -2,6 +2,20 @@
 
 Notes for later changes to the solver. Newest first.
 
+## 2026-12-30: three more ideas tried, none kept (code not added)
+
+One solve, Claude's machine, best of 3, against the defaults:
+
+| Idea | Speed | Positions |
+| --- | --- | --- |
+| Try the last cutoff move before scoring the others | -20% | +31% |
+| Small table keeps the newest position, not the biggest | -0% | -1% |
+| No table above 75 / 77 / 79 filled | -7% / -2% / +1% | +17% / +3% / -0% |
+
+The first fails because that move often is not the best scored one, so it is not
+worth trying again. In the same runs `small_from` 59 was 4% faster than 63, and
+6% with a 1 MB table (13-23% in earlier runs: this machine is noisy).
+
 ## 2026-12-30: `small_from` 63 turned on; lower values worth timing
 
 Your full test: `small_from` 63 was 20% faster for one solve, 13% on 12 threads
