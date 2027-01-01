@@ -54,6 +54,7 @@ button.on { border:2px solid var(--ink); }
 #pc { font-size:13px; margin:0 0 6px 42px; min-height:17px; }
 #computer { width:100%; min-height:40px; margin-bottom:6px; border:1px solid var(--faint); border-radius:8px; background:var(--face); color:var(--ink); font:13px Verdana, system-ui, sans-serif; padding:0 8px; }
 #heat { font-size:12px; margin:0 0 6px 42px; }
+#lobby { grid-template-columns:1fr; }     /* room for a 12-character code */
 .join { display:flex; gap:4px; min-width:0; }
 #code { min-width:0; width:100%; border:1px solid var(--faint); border-radius:8px; background:var(--face); color:var(--ink); font:16px Verdana, system-ui, sans-serif; text-transform:uppercase; text-align:center; }
 .room { display:flex; gap:8px; align-items:center; justify-content:space-between; font-size:14px; margin-bottom:6px; min-height:44px; }
@@ -73,7 +74,7 @@ button.on { border:2px solid var(--ink); }
 <div id="online" hidden>
   <div class="row two" id="lobby">
     <button class="ui" id="create">Create a game</button>
-    <div class="join"><input id="code" maxlength="6" placeholder="Code" aria-label="Game code" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="ui" id="join">Join</button></div>
+    <div class="join"><input id="code" maxlength="14" placeholder="Code" aria-label="Game code" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="ui" id="join">Join</button></div>
   </div>
   <div class="room" id="room"><span id="status" role="status"></span><button class="ui" id="share">Share</button></div>
 </div>
@@ -335,25 +336,145 @@ function heatText() {
 // ---- Online play for two people, over a free public MQTT relay. No eval and no searching. ----
 // core/online.py (the PC version) speaks the same protocol, so the two can play each other.
 const BROKER = "wss://broker.emqx.io:8084/mqtt";
-const ROOM = "uttt-shadowz/", LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const ROOM = "uttt-shadowz2/", CODE_LENGTH = 12, LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const online = () => rival === 3;
 const twoPeople = () => rival === -1 || rival === 3;
 const net = { role: null, code: "", token: "", guest: "", game: 1, hostX: true };    // remembered
 let relay = null, conn = false, life = 0, retry = 0, heard = 0, trouble = "", mine = false, theirs = false;
 const side = () => (net.role === "host") === net.hostX ? 0 : 1;
-const randomCode = length => Array.from(crypto.getRandomValues(new Uint8Array(length)), n => LETTERS[n % LETTERS.length]).join("");
+function randomCode(length) {
+  let code = "";
+  while (code.length < length) {
+    const n = crypto.getRandomValues(new Uint8Array(1))[0];
+    if (n < 256 - 256 % LETTERS.length) code += LETTERS[n % LETTERS.length];     // all equally likely
+  }
+  return code;
+}
+const showCode = code => code.match(/.{1,4}/g).join("-");
 const remember = () => { try { localStorage.setItem("uttt-online", JSON.stringify(net)); } catch (error) {} };
-// The host listens on ROOM/code/host and the guest on ROOM/code/guest.
-function send(message, to = net.guest) {
+// Encrypted and signed from end to end: the code is the password and is never sent.
+// The host listens on room/host and the guest on room/guest.
+let keys = null, peerSession = "", sent = 0, seen = {}, told = {};
+const session = randomCode(16);
+function send(message, to = net.guest, peer = peerSession) {
   if (!relay?.ready) return;
-  const [other, signed] = net.role === "host" ? ["guest", { ...message, to }] : ["host", { ...message, token: net.token }];
-  relay.publish(`${ROOM}${net.code}/${other}`, JSON.stringify(signed));
+  const named = { ...message, s: session, c: ++sent, r: peer };
+  const [other, signed] = net.role === "host" ? ["guest", { ...named, to }] : ["host", { ...named, token: net.token }];
+  const topic = `${keys.room}/${other}`;
+  relay.publish(topic, seal(topic, JSON.stringify(signed)));
 }
 const sendState = () => send({ t: "state", moves, hostX: net.hostX, game: net.game });
+// A message from the relay. Only ones said to this run of the page are acted on, each once.
+function arrived(topic, payload) {
+  const text = unseal(topic, payload);
+  if (text === null) return;      // not from someone with the code
+  let data;
+  try { data = JSON.parse(text); } catch (error) { return; }
+  if (!data || typeof data.s !== "string" || !Number.isInteger(data.c)) return;
+  if (net.role === "guest" ? data.to !== net.token : typeof data.token !== "string") return;
+  if (data.r !== session) {
+    // A newcomer, one of us reloaded, or a recording: act on nothing, but say who we are.
+    if (data.t !== "who" && !(Date.now() - told[data.s] < 500)) {
+      told[data.s] = Date.now();
+      send({ t: "who" }, data.token, data.s);
+    }
+    return;
+  }
+  if (data.c <= (seen[data.s] || 0)) return;      // played back
+  seen[data.s] = data.c;
+  receive(data);
+}
+
+// <sha256>  Written out so that it also works on plain http (phone.py), where the
+// browser's own is switched off, and so that a goodbye can be sent without waiting.
+const IV = Int32Array.of(0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19);
+const KS = Int32Array.of(
+  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2);
+const W = new Int32Array(64);
+function compress(state, bytes, at) {
+  for (let i = 0; i < 16; i++, at += 4) W[i] = bytes[at] << 24 | bytes[at + 1] << 16 | bytes[at + 2] << 8 | bytes[at + 3];
+  for (let i = 16; i < 64; i++) {
+    const x = W[i - 15], y = W[i - 2];
+    W[i] = W[i - 16] + W[i - 7] + ((x >>> 7 | x << 25) ^ (x >>> 18 | x << 14) ^ x >>> 3)
+      + ((y >>> 17 | y << 15) ^ (y >>> 19 | y << 13) ^ y >>> 10);
+  }
+  let [a, b, c, d, e, f, g, h] = state;
+  for (let i = 0; i < 64; i++) {
+    const t1 = h + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + (e & f ^ ~e & g) + KS[i] + W[i] | 0;
+    const t2 = ((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + (a & b ^ a & c ^ b & c) | 0;
+    h = g; g = f; f = e; e = d + t1 | 0; d = c; c = b; b = a; a = t1 + t2 | 0;
+  }
+  state[0] += a; state[1] += b; state[2] += c; state[3] += d; state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+}
+function sha256(data, start = IV, before = 0) {    // `before`: bytes already in `start`
+  const size = data.length + 72 >> 6 << 6, all = new Uint8Array(size), view = new DataView(all.buffer);
+  all.set(data);
+  all[data.length] = 128;
+  view.setUint32(size - 4, (before + data.length) * 8);
+  const state = start.slice();
+  for (let at = 0; at < size; at += 64) compress(state, all, at);
+  const out = new Uint8Array(32), write = new DataView(out.buffer);
+  state.forEach((word, i) => write.setInt32(i * 4, word));
+  return out;
+}
+function hmac(key) {    // for keys up to 64 bytes
+  const [inner, outer] = [0x36, 0x5c].map(pad => {
+    const block = new Uint8Array(64).fill(pad), state = IV.slice();
+    key.forEach((byte, i) => block[i] ^= byte);
+    compress(state, block, 0);
+    return state;
+  });
+  return data => sha256(sha256(data, inner, 64), outer, 64);
+}
+// </sha256>
+
+// What a game code turns into: see core/online.py.
+const utf = new TextEncoder(), STRETCH = 100000;
+function makeKeys(code) {
+  const password = hmac(utf.encode(code));
+  let block = password(Uint8Array.of(...utf.encode("uttt-online-v2"), 0, 0, 0, 1));     // PBKDF2
+  const master = block.slice();
+  for (let round = 1; round < STRETCH; round++) {
+    block = password(block);
+    for (let i = 0; i < 32; i++) master[i] ^= block[i];
+  }
+  const part = hmac(master), named = name => part(utf.encode(name));
+  const room = ROOM + Array.from(named("topic").slice(0, 16), n => n.toString(16).padStart(2, "0")).join("");
+  return { code, room, secret: hmac(named("encrypt")), signing: hmac(named("sign")) };
+}
+function mix(nonce, data) {     // encrypts, and decrypts
+  const input = new Uint8Array(20), view = new DataView(input.buffer);
+  input.set(nonce);
+  let stream;
+  return data.map((byte, i) => {
+    if (i % 32 === 0) { view.setUint32(16, i / 32); stream = keys.secret(input); }
+    return byte ^ stream[i % 32];
+  });
+}
+const tagOf = (topic, hidden) => keys.signing(Uint8Array.of(...utf.encode(topic), 0, ...hidden));
+function seal(topic, text) {
+  const nonce = crypto.getRandomValues(new Uint8Array(16));
+  const hidden = Uint8Array.of(...nonce, ...mix(nonce, utf.encode(text)));
+  return [...hidden, ...tagOf(topic, hidden)];
+}
+function unseal(topic, sealed) {     // null unless made with this code, for this topic, and unchanged
+  if (sealed.length < 48) return null;
+  const bytes = Uint8Array.from(sealed), hidden = bytes.subarray(0, -32), tag = bytes.subarray(-32);
+  const right = tagOf(topic, hidden);
+  if (right.reduce((wrong, byte, i) => wrong | byte ^ tag[i], 0)) return null;
+  return new TextDecoder().decode(mix(hidden.subarray(0, 16), hidden.subarray(16)));
+}
 
 // MQTT 3.1.1 over a WebSocket, only as much as is needed: one subscription, no delivery receipts.
 function openRelay(topic, on) {
-  const utf = new TextEncoder(), text = new TextDecoder();
+  const text = new TextDecoder();
   const field = string => { const data = utf.encode(string); return [data.length >> 8, data.length & 255, ...data]; };
   const socket = new WebSocket(BROKER, "mqtt");
   socket.binaryType = "arraybuffer";
@@ -375,9 +496,7 @@ function openRelay(topic, on) {
       on.ready();
     } else if (first >> 4 === 3) {    // a message
       const at = 2 + (body[0] << 8 | body[1]) + (first & 6 ? 2 : 0);
-      let data;
-      try { data = JSON.parse(text.decode(new Uint8Array(body.slice(at)))); } catch (error) { return; }
-      if (data && typeof data === "object") on.message(data);
+      on.message(text.decode(new Uint8Array(body.slice(2, 2 + (body[0] << 8 | body[1])))), body.slice(at));
     }
   };
   socket.onopen = () => {
@@ -400,7 +519,7 @@ function openRelay(topic, on) {
   socket.onclose = socket.onerror = lost;
   const relay = {
     ready: false,
-    publish: (to, message) => packet(0x30, [...field(to), ...utf.encode(message)]),
+    publish: (to, sealed) => packet(0x30, [...field(to), ...sealed]),
     close() {
       if (closed) return;
       closed = true;
@@ -434,6 +553,7 @@ function leave() {
   Object.assign(net, { role: null, code: "", token: "", guest: "", game: 1, hostX: true });
   trouble = "";
   mine = theirs = false;
+  peerSession = "";
   try { localStorage.removeItem("uttt-online"); } catch (error) {}
 }
 function again(ms, why) {
@@ -446,12 +566,13 @@ function again(ms, why) {
 function connect() {
   hangUp();
   if (!online() || !net.role) return;
+  if (keys?.code !== net.code) keys = makeKeys(net.code);
   const now = life, current = () => now === life;
   const down = () => { if (current()) { conn = false; again(3000, "Cannot reach the online service. Trying again."); } };
   try {
-    relay = openRelay(`${ROOM}${net.code}/${net.role}`, {
+    relay = openRelay(`${keys.room}/${net.role}`, {
       ready: () => { if (current()) { trouble = ""; beat(); draw(); } },
-      message: data => { if (current()) receive(data); },
+      message: (topic, payload) => { if (current()) arrived(topic, payload); },
       down,
     });
   } catch (error) { return down(); }
@@ -459,21 +580,23 @@ function connect() {
 }
 function receive(data) {
   if (net.role === "host") {
-    if (typeof data.token !== "string" || !data.token) return;
+    if (!data.token) return;
     // The first to join owns the other seat, so a reload or a locked phone can come back.
     if (data.t === "hello") {
-      if (net.guest && net.guest !== data.token) return send({ t: "full" }, data.token);
+      if (net.guest && net.guest !== data.token) return send({ t: "full" }, data.token, data.s);
       net.guest = data.token;
     } else if (data.token !== net.guest) return;
+    peerSession = data.s;
     if (data.t === "bye") {
-      net.guest = "";
+      net.guest = peerSession = "";
       conn = theirs = false;
       trouble = "The other player left. Waiting for someone to join.";
       remember();
       return draw();
     }
   } else {
-    if (data.to !== net.token) return;
+    peerSession = data.s;
+    if (data.t === "who") { if (!conn) send({ t: "hello" }); return; }     // now we can be heard
     if (data.t === "full" || data.t === "bye") {
       const why = data.t === "full" ? "That game already has two players." : "The host left the game.";
       net.role = null;        // nobody to say goodbye to
@@ -491,7 +614,7 @@ function receive(data) {
     sendState();
     return draw();
   }
-  if (data.t === "ping" && net.role === "host") {
+  if ((data.t === "ping" || data.t === "who") && net.role === "host") {
     if (back || data.game !== net.game || data.n !== moves.length) sendState();
     if (back) draw();
   } else if (data.t === "state" && net.role === "guest" && validMoves(data.moves)) {
@@ -546,7 +669,7 @@ setInterval(beat, 3000);
 
 function host() {
   leave();
-  Object.assign(net, { role: "host", code: randomCode(6) });
+  Object.assign(net, { role: "host", code: randomCode(CODE_LENGTH) });
   moves = []; undone = [];
   remember();
   refresh();
@@ -554,7 +677,7 @@ function host() {
 }
 function join(text) {
   const code = String(text).toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (code.length !== 6) { trouble = "A code has 6 letters and numbers."; return draw(); }
+  if (code.length !== CODE_LENGTH) { trouble = `A code has ${CODE_LENGTH} letters and numbers.`; return draw(); }
   leave();
   Object.assign(net, { role: "guest", code, token: randomCode(16) });
   moves = []; undone = [];
@@ -562,7 +685,7 @@ function join(text) {
   refresh();
   connect();
 }
-const invite = () => !APP && /^https?:$/.test(location.protocol) ? `${location.origin}${location.pathname}?join=${net.code}` : net.code;
+const invite = () => !APP && /^https?:$/.test(location.protocol) ? `${location.origin}${location.pathname}#join=${net.code}` : showCode(net.code);
 
 function drawOnline(finished) {
   $("online").hidden = !online();
@@ -572,9 +695,9 @@ function drawOnline(finished) {
   let text = trouble;
   if (net.role && conn) text = `You are ${"XO"[side()]}.` + (finished && mine ? " Waiting for them to accept the rematch."
     : finished && theirs ? " They want a rematch." : " Connected.");
-  else if (net.role === "host" && !text) text = `Code ${net.code}. Waiting for the other player…`;
-  else if (net.role === "host") text = `Code ${net.code}. ${text}`;
-  else if (net.role && !text) text = `Joining ${net.code}…`;
+  else if (net.role === "host" && !text) text = `Code ${showCode(net.code)}. Waiting for the other player…`;
+  else if (net.role === "host") text = `Code ${showCode(net.code)}. ${text}`;
+  else if (net.role && !text) text = `Joining ${showCode(net.code)}…`;
   $("status").textContent = text;
   $("share").hidden = !(net.role === "host" && !conn);
 }
@@ -768,13 +891,13 @@ function begin(data) {
   $("level").value = level;
   startWorker();
   if (window.claude) $("rival").querySelector('[value="3"]').remove();    // the artifact frame blocks it
-  const invited = new URLSearchParams(location.search).get("join");
-  if (invited) try { history.replaceState(null, "", location.pathname); } catch (error) {}
+  const invited = new URLSearchParams(location.hash.slice(1)).get("join")?.replace(/[^A-Za-z0-9]/g, "");
+  if (invited) try { history.replaceState(null, "", location.pathname + location.search); } catch (error) {}
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem("uttt-online")); } catch (error) {}
   const same = saved?.code === String(invited).toUpperCase();
   if (invited && !same) { rival = 3; $("rival").value = 3; refresh(); join(invited); }
-  else if (saved?.role && (rival === 3 || same)) { rival = 3; $("rival").value = 3; Object.assign(net, saved); refresh(); connect(); }
+  else if (saved?.role && saved.code?.length === CODE_LENGTH && (rival === 3 || same)) { rival = 3; $("rival").value = 3; Object.assign(net, saved); refresh(); connect(); }
   else refresh();
   if (sensor) { readHeat(); setInterval(() => { if (!document.hidden) readHeat(); }, 5000); }
 }

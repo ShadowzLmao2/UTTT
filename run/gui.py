@@ -1083,7 +1083,7 @@ def draw_menu(screen: pygame.Surface, page: str, resume: bool, picked: int, code
         line("Type or paste a friend's code to join them:", 22, y, INK)
         box: pygame.Rect = pygame.Rect(width // 2 - px(150), y + px(30), px(300), px(44))
         pygame.draw.rect(screen, FAINT, box, px(2), border_radius=px(7))
-        text: pygame.Surface = get_font(px(36)).render(code + "_" * (len(code) < 6), True, INK)
+        text: pygame.Surface = get_font(px(36)).render(online.show_code(code) + "_" * (len(code) < online.CODE_LENGTH), True, INK)
         screen.blit(text, text.get_rect(center=box.center))
         if note:
             line(note, 20, y + px(84), WARN)
@@ -1097,7 +1097,7 @@ def draw_menu(screen: pygame.Surface, page: str, resume: bool, picked: int, code
     if page == "online":
         bottom: int = y + len(items) * px(48) + px(8)
         line("Works against the web version too.", 19, bottom, INK)
-        line("Moves go through a free public relay, so they are not private.", 19, bottom + px(20), INK)
+        line("Encrypted: only people with the code can read or send moves.", 19, bottom + px(20), INK)
 
 
 def copy_text(text: str) -> None:
@@ -2062,17 +2062,17 @@ def main() -> None:
                     # with a code typed, Enter on the first button joins it
                     choice = "join" if menu == "online" and code and picked == 0 else items[picked][0]
                 elif menu == "online" and paste:
-                    code, note = online.clean_code(clipboard())[:6], ""
+                    code, note = online.clean_code(clipboard())[:online.CODE_LENGTH], ""
                 elif menu == "online" and event.key == pygame.K_BACKSPACE:
                     code, note = code[:-1], ""
                 elif menu == "online" and online.clean_code(event.unicode):
-                    code, note = (code + online.clean_code(event.unicode))[:6], ""
+                    code, note = (code + online.clean_code(event.unicode))[:online.CODE_LENGTH], ""
             if choice == "quit":
                 break
             if choice in ("play", "online", "back"):
                 menu, picked, note = "main" if choice == "back" else choice, 0, ""
-            elif choice == "join" and len(code) != 6:
-                note = "A code has 6 letters and numbers."
+            elif choice == "join" and len(code) != online.CODE_LENGTH:
+                note = f"A code has {online.CODE_LENGTH} letters and numbers."
             elif choice == "resume":
                 menu, changed, net_seen = None, True, -1
             elif choice:        # a new game
@@ -2276,7 +2276,7 @@ def main() -> None:
                 menu, picked, settings_open = "main", 0, False
             elif event.key == COPY_BUTTON:
                 if net_game is not None:
-                    copy_text(net_game.code)
+                    copy_text(online.show_code(net_game.code))
             elif event.key == AI_HERE_BUTTON:   # toggle AI side
                 ai_side = None if ai_side in (game.player, BOTH) else game.player
             elif event.key == pygame.K_i:      # off, then O, then X, then both

@@ -671,3 +671,10 @@ other. While two people play the solver, evaluator and opponent are stopped and 
 are hidden. Also fixed the type-checker underlines (gui, online, learn, phone).
 Tested against a local stand-in relay (PC-PC, PC-web both ways, reloads, TLS, dropped
 connection) and a stand-in pygame; not yet with the real relay or a real window.
+
+## 2027-01-01: online play encrypted end to end
+
+12-character codes (about 59 bits), stretched with PBKDF2 (100,000 rounds) into the topic
+and keys. HMAC-SHA256 in counter mode to encrypt, HMAC-SHA256 to sign (Python has no AES
+built in). Session ids and message numbers stop recordings being played back. The web link
+carries the code after "#". Both players need this version. Not reviewed by a security expert.

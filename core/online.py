@@ -1,13 +1,21 @@
 # Online play for two people, over a free public MQTT relay. Standard library only.
 # The web page (web/page.html) speaks the same protocol, so the two can play each other.
 #
-# The host listens on uttt-shadowz/CODE/host, the guest on .../guest. Messages are JSON.
-# The host owns the game: it sends the whole move list ("state") whenever the guest is
-# behind. Guest messages carry the guest's token; host messages carry it as "to".
-# Moves are numbers 0-80: board * 9 + cell.
+# Messages are encrypted and signed from end to end. The 12-character game code is the
+# password: both sides stretch it into the keys and the topic names, and it is never sent.
+# The relay, and anyone watching it, sees only scrambled bytes and cannot add any of its own.
+#   sealed = nonce (16) + ciphertext + tag (32)
+#   ciphertext = text XOR HMAC-SHA256(secret, nonce + block number), one block after another
+#   tag = HMAC-SHA256(signing key, topic + 0 + nonce + ciphertext)
+# Each run of the program has a random session id "s" and numbers its messages "c". A
+# message also names the session it is for, "r", so old ones cannot be played back.
 #
-# The relay is public: anyone who knows or watches the topics can read them.
+# The host listens on .../host, the guest on .../guest. The host owns the game: it sends
+# the whole move list ("state") whenever the guest is behind. Guest messages carry the
+# guest's token; host messages carry it as "to". Moves are numbers 0-80: board * 9 + cell.
 
+import hashlib
+import hmac
 import json
 import secrets
 import socket
@@ -22,8 +30,10 @@ HOST: str = "broker.emqx.io"
 PORT: int = 8883
 TLS: bool = True
 
-ROOM: str = "uttt-shadowz/"
+ROOM: str = "uttt-shadowz2/"
 LETTERS: str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+CODE_LENGTH: int = 12    # about 59 bits: too many to guess
+STRETCH: int = 100_000  # rounds of PBKDF2, to slow guessing further
 BEAT: float = 3.0       # seconds between "still here" messages
 SILENCE: float = 12.0   # this long without one: the other player is gone
 PING: float = 20.0      # keeps the connection to the relay open
@@ -36,6 +46,43 @@ def random_code(length: int) -> str:
 
 def clean_code(text: str) -> str:
     return "".join(c for c in text.upper() if c.isascii() and c.isalnum())
+
+
+def show_code(code: str) -> str:    # in fours, easier to read out
+    return "-".join(code[i:i + 4] for i in range(0, len(code), 4))
+
+
+# ---- Encryption ----
+
+def mac(key: bytes, data: bytes) -> bytes:
+    return hmac.new(key, data, hashlib.sha256).digest()
+
+
+class Keys:
+    # What a game code turns into.
+
+    def __init__(self, code: str) -> None:
+        master: bytes = hashlib.pbkdf2_hmac("sha256", code.encode(), b"uttt-online-v2", STRETCH)
+        self.room: str = ROOM + mac(master, b"topic")[:16].hex()
+        self.secret: bytes = mac(master, b"encrypt")
+        self.signing: bytes = mac(master, b"sign")
+
+    def mix(self, nonce: bytes, data: bytes) -> bytes:  # encrypts, and decrypts
+        stream: bytes = b"".join(mac(self.secret, nonce + i.to_bytes(4, "big"))
+                                 for i in range((len(data) + 31) // 32))
+        return bytes(a ^ b for a, b in zip(data, stream))
+
+    def seal(self, topic: str, data: bytes) -> bytes:
+        nonce: bytes = secrets.token_bytes(16)
+        hidden: bytes = nonce + self.mix(nonce, data)
+        return hidden + mac(self.signing, topic.encode() + b"\0" + hidden)
+
+    def unseal(self, topic: str, sealed: bytes) -> bytes | None:
+        # None unless made with this code, for this topic, and unchanged.
+        hidden, tag = sealed[:-32], sealed[-32:]
+        if len(hidden) < 16 or not hmac.compare_digest(tag, mac(self.signing, topic.encode() + b"\0" + hidden)):
+            return None
+        return self.mix(hidden[:16], hidden[16:])
 
 
 def replay(moves: list) -> Game | None:
@@ -93,6 +140,12 @@ class Online:
     def __init__(self, role: str, code: str) -> None:
         self.role: str = role                   # "host" or "guest"
         self.code: str = code
+        self.keys: Keys                         # made by the thread: it takes a moment
+        self.session: str = secrets.token_hex(8)
+        self.peer: str = ""                     # the other side's session
+        self.count: int = 0                     # messages sent
+        self.seen: dict[str, int] = {}          # newest message from each session
+        self.asked: dict[str, float] = {}       # when each was last told our session
         self.token: str = random_code(16) if role == "guest" else ""
         self.guest: str = ""                    # host: who has the other seat
         self.moves: list[int] = []
@@ -114,7 +167,7 @@ class Online:
 
     @classmethod
     def host(cls) -> "Online":
-        return cls("host", random_code(6))
+        return cls("host", random_code(CODE_LENGTH))
 
     @classmethod
     def join(cls, code: str) -> "Online":
@@ -141,8 +194,8 @@ class Online:
             if self.trouble:
                 return self.trouble
             if self.role == "host":
-                return f"Code {self.code}. Waiting for the other player."
-            return f"Joining {self.code}. The other player must have it open."
+                return f"Code {show_code(self.code)}. Waiting for the other player."
+            return f"Joining {show_code(self.code)}. The other player must have it open."
 
     def play(self, move: int) -> bool:
         with self.lock:
@@ -175,15 +228,18 @@ class Online:
 
     # ---- Game protocol ----
 
-    def send(self, message: dict, to: str = "") -> None:
+    def send(self, message: dict, to: str = "", session: str = "") -> None:
         if not self.ready:
             return
+        self.count += 1
+        message = {**message, "s": self.session, "c": self.count, "r": session or self.peer}
         if self.role == "host":
             message, other = {**message, "to": to or self.guest}, "guest"
         else:
             message, other = {**message, "token": self.token}, "host"
-        self.outbox.append(packet(0x30, text_field(f"{ROOM}{self.code}/{other}")
-                                  + json.dumps(message, separators=(",", ":")).encode()))
+        topic: str = f"{self.keys.room}/{other}"
+        sealed: bytes = self.keys.seal(topic, json.dumps(message, separators=(",", ":")).encode())
+        self.outbox.append(packet(0x30, text_field(topic) + sealed))
 
     def send_state(self) -> None:
         self.send({"t": "state", "moves": self.moves, "hostX": self.host_x, "game": self.number})
@@ -213,30 +269,45 @@ class Online:
 
     def receive(self, data: dict) -> None:
         with self.lock:
-            if not self.ended:
-                (self.host_receive if self.role == "host" else self.guest_receive)(data)
+            session, count, token = data.get("s"), data.get("c"), data.get("token", "")
+            if self.ended or not isinstance(session, str) or type(count) is not int \
+                    or not isinstance(token, str) or (self.role == "guest" and data.get("to") != self.token):
+                return
+            if data.get("r") != self.session:
+                # Not said to this run: a newcomer, one of us restarted, or a recording.
+                # Act on nothing; say who we are, so a real sender can say it again.
+                now: float = time.monotonic()
+                if data.get("t") != "who" and now - self.asked.get(session, 0.0) >= 0.5:
+                    self.asked[session] = now
+                    self.send({"t": "who"}, token, session)
+                return
+            if count <= self.seen.get(session, 0):      # played back
+                return
+            self.seen[session] = count
+            (self.host_receive if self.role == "host" else self.guest_receive)(data)
 
     def host_receive(self, data: dict) -> None:
         token, kind = data.get("token"), data.get("t")
-        if not isinstance(token, str) or not token:
+        if not token:
             return
         if kind == "hello":
             # The first to join owns the other seat.
             if self.guest and self.guest != token:
-                self.send({"t": "full"}, token)
+                self.send({"t": "full"}, token, data["s"])
                 return
-            self.guest = token
+            self.guest, self.peer = token, data["s"]
             self.heard_them()
             self.send_state()
             return
         if token != self.guest:
             return
+        self.peer = data["s"]
         if kind == "bye":
-            self.guest, self.theirs = "", False
+            self.guest, self.peer, self.theirs = "", "", False
             self.gone("The other player left. Waiting for someone to join.")
             return
         new: bool = self.heard_them()
-        if kind == "ping":
+        if kind in ("ping", "who"):
             if new or data.get("game") != self.number or data.get("n") != len(self.moves):
                 self.send_state()
         elif kind == "move":
@@ -250,12 +321,15 @@ class Online:
             self.start_again()
 
     def guest_receive(self, data: dict) -> None:
-        if data.get("to") != self.token:
-            return
+        self.peer = data["s"]
         kind = data.get("t")
         if kind in ("full", "bye"):
             self.ended = True
             self.gone("That game already has two players." if kind == "full" else "The host left the game.")
+            return
+        if kind == "who":       # now we can be heard
+            if not self.connected:
+                self.send({"t": "hello"})
             return
         self.heard_them()
         if kind == "state":
@@ -311,6 +385,7 @@ class Online:
     # ---- The thread ----
 
     def run(self) -> None:
+        self.keys = Keys(self.code)
         while not self.stopping.is_set():
             try:
                 self.talk()
@@ -368,7 +443,7 @@ class Online:
         if kind == 2:       # connected: ask for our topic
             if body[1:2] != b"\x00":
                 raise OSError("the relay refused the connection")
-            link.sendall(packet(0x82, b"\x00\x01" + text_field(f"{ROOM}{self.code}/{self.role}") + b"\x00"))
+            link.sendall(packet(0x82, b"\x00\x01" + text_field(f"{self.keys.room}/{self.role}") + b"\x00"))
         elif kind == 9:     # subscribed
             if body[2:3] == b"\x80":
                 raise OSError("the relay refused the topic")
@@ -376,9 +451,13 @@ class Online:
                 self.ready, self.trouble = True, ""
                 self.version += 1
         elif kind == 3:     # a message
-            at: int = 2 + int.from_bytes(body[:2], "big") + (2 if first & 6 else 0)
+            end: int = 2 + int.from_bytes(body[:2], "big")
+            text: bytes | None = self.keys.unseal(body[2:end].decode(errors="replace"),
+                                                  body[end + (2 if first & 6 else 0):])
+            if text is None:        # not from someone with the code
+                return
             try:
-                data = json.loads(body[at:])
+                data = json.loads(text)
             except (ValueError, RecursionError):
                 return
             if isinstance(data, dict):
