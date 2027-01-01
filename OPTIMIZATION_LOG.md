@@ -637,3 +637,9 @@ The learned AI style and learn.py are unchanged.
 web/page.html + run/build_web.py -> docs/index.html (uttt.c as WebAssembly, runs in a
 worker). AHEAD can now be set when building (smaller lookahead table for phones).
 Its exact values matched the Python solver on 1,820 moves from 250 positions.
+
+## 2027-01-01: phone uses the PC's solver (run/phone.py)
+
+The phone opens the web page from the PC and sends each position; the PC solves it on all
+cores (exact up to --limit open, else a deeper estimate) and drops it when a new one
+arrives (0.2 s here, from solves still running at 8 s).

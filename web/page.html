@@ -49,6 +49,7 @@ h1 { font-size:18px; font-weight:400; text-align:center; min-height:26px; margin
 button.ui, select { min-height:44px; border:1px solid var(--faint); border-radius:8px; background:var(--face); color:var(--ink); font:14px Verdana, system-ui, sans-serif; padding:0 6px; }
 button.ui:disabled { opacity:.4; }
 button.on { border:2px solid var(--ink); }
+#pc { font-size:13px; margin:0 0 6px 42px; min-height:17px; }
 #list { font-size:13px; margin-top:6px; word-spacing:4px; overflow-wrap:anywhere; }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
@@ -61,6 +62,7 @@ button.on { border:2px solid var(--ink); }
   <div class="board" id="board"></div>
 </div>
 <div class="eval" aria-live="polite"><b id="value">…</b><span id="note"></span></div>
+<div id="pc" hidden></div>
 <div class="row">
   <button class="ui" id="new">New</button>
   <button class="ui" id="undo">Undo</button>
@@ -194,6 +196,29 @@ const mark = (p, extra = "") => p === 0
 let moves = [], undone = [], hints = true, rival = 1, level = 2;
 let result = null;              // newest analysis of the position shown
 let worker = null, busy = false, asked = 0, waiting = 0, failure = "";
+// Opened from run/phone.py on a computer: that computer solves each position too.
+const KEY = new URLSearchParams(location.search).get("k");
+const linked = !!KEY && location.protocol === "http:";
+let pc = null;                  // the computer's newest answer for the position shown
+
+async function askPC(id) {
+  if (id !== asked) return;
+  let again = 500;
+  try {
+    const answer = await fetch("pc", { method: "POST", body: JSON.stringify({ key: KEY, moves }) });
+    if (!answer.ok) throw new Error(answer.status);
+    const data = await answer.json();
+    if (id !== asked) return;
+    pc = data;
+  } catch (error) {
+    if (id !== asked) return;
+    pc = { mode: "lost" };
+    again = 3000;
+  }
+  draw();
+  reply();
+  if (!pc.done) setTimeout(() => askPC(id), again);
+}
 
 const cells = [], smalls = [];
 for (let b = 0; b < 9; b++) {
@@ -234,6 +259,7 @@ function startWorker() {
 function refresh() {
   clearTimeout(waiting);
   result = null;
+  pc = null;
   asked++;
   if (busy) { worker.terminate(); startWorker(); }
   const g = replay(moves);
@@ -243,18 +269,27 @@ function refresh() {
   }
   save();
   draw();
+  if (linked && !over(g)) askPC(asked);
 }
 
 // The computer's move, once its analysis is complete.
 function reply() {
-  if (!result || !computerTurn(replay(moves))) return;
+  if (!computerTurn(replay(moves))) return;
+  const play = move => {
+    const id = asked;
+    clearTimeout(waiting);
+    waiting = setTimeout(() => { if (id === asked) { moves.push(move); undone = []; refresh(); } }, rival === 2 ? 600 : 300);
+  };
+  if (linked && level === 2) {       // Hard takes the computer's proven move
+    if (pc?.mode === "exact" && pc.result >= 0) return play(pc.move);
+    if (pc?.mode === "solving" && pc.seconds < 10) return;      // worth a short wait
+  }
+  if (!result || busy) return;
   const slack = level === 0 ? .15 : .004;
   const best = Math.max(...result.rows.map(r => r[1]));
   let pool = result.rows.filter(r => r[1] >= best - (result.proven ? 0 : slack));
   if (result.proven) { const tie = Math.max(...pool.map(r => r[2])); pool = pool.filter(r => r[2] >= tie - .004); }
-  const move = pool[Math.random() * pool.length | 0][0];
-  const id = asked;
-  waiting = setTimeout(() => { if (id === asked) { moves.push(move); undone = []; refresh(); } }, rival === 2 ? 600 : 300);
+  play(pool[Math.random() * pool.length | 0][0]);
 }
 
 function choose(move) {
@@ -283,9 +318,13 @@ function draw() {
     const owner = g.marks[0][b] >> c & 1 ? 0 : g.marks[1][b] >> c & 1 ? 1 : -1;
     let inside = owner >= 0 ? mark(owner) : "";
     let label = owner >= 0 ? "XO"[owner] : "empty";
-    if (open && show && values.has(m)) {
-      const v = values.get(m), x = g.player ? -v : v;
-      const text = result.proven || Math.abs(v) === 1 ? (v > 0 ? "W" : v < 0 ? "L" : "D") : signed(x);
+    // Once the computer has proven the position, the phone's guesses could contradict it:
+    // show only what is certain (every move loses, or the one move that holds).
+    const solved = pc?.mode === "exact" && !result?.proven;
+    const known = !solved ? values.get(m) : pc.result < 0 ? -1 : m === pc.move ? pc.result : undefined;
+    if (open && show && known !== undefined) {
+      const v = known, x = g.player ? -v : v;
+      const text = solved || result.proven || Math.abs(v) === 1 ? (v > 0 ? "W" : v < 0 ? "L" : "D") : signed(x);
       inside = `<span class="note ${Math.abs(x) < .005 ? "" : x > 0 ? "xt" : "ot"}">${text}</span>`;
       label += ", " + text;
     }
@@ -309,6 +348,10 @@ function draw() {
     lead = g.player ? -best : best;
     decided = result.proven || Math.abs(best) === 1;
   }
+  if (!finished && pc?.mode === "exact") {
+    lead = g.player ? -pc.result : pc.result;
+    decided = true;
+  }
   const visible = hints || finished;
   const reach = lead === null ? 0 : Math.sign(lead) * Math.sqrt(Math.abs(lead)) * (decided ? .5 : .47);
   $("bar").classList.toggle("hidden", !visible);
@@ -319,11 +362,30 @@ function draw() {
   $("value").className = lead > .004 ? "xt" : lead < -.004 ? "ot" : "";
   $("note").textContent = finished ? "" : !visible ? "" : decided ? "proven" : result ? `depth ${result.depth}` : "";
 
+  $("pc").hidden = !linked;
+  if (linked) $("pc").textContent = finished ? "" : computerText(g);
+  if (show && !finished && pc?.move >= 0 && !(pc.mode === "exact" && pc.result < 0)) cells[pc.move].classList.add("best");
+
   $("undo").disabled = !moves.length;
   $("redo").disabled = !undone.length;
   $("hints").classList.toggle("on", hints);
   $("hints").setAttribute("aria-pressed", hints);
   $("list").textContent = moves.map((m, i) => (i % 2 ? "" : `${i / 2 + 1}. `) + `${(m / 9 | 0) + 1}\u2011${m % 9 + 1}`).join(" ");     // a hyphen that does not wrap
+}
+
+// What the linked computer says, in words.
+function computerText(g) {
+  if (!pc) return "PC: asking…";
+  const square = pc.move >= 0 ? `${(pc.move / 9 | 0) + 1}\u2011${pc.move % 9 + 1}` : "";
+  if (pc.mode === "lost") return "PC: not reachable. Is phone.py still running?";
+  if (pc.mode === "failed") return "PC: could not solve this one";
+  if (pc.mode === "exact") {
+    if (pc.result === 0) return `PC: draw, play ${square} (${pc.seconds} s)`;
+    const winner = "XO"[pc.result > 0 ? g.player : 1 - g.player];
+    return `PC: ${winner} wins` + (pc.result > 0 ? `, play ${square}` : "") + ` (${pc.seconds} s)`;
+  }
+  if (pc.mode === "estimate") return `PC: ${signed(g.player ? -pc.value : pc.value)} at depth ${pc.depth}, play ${square}` + (pc.done ? "" : "…");
+  return `PC: solving… ${Math.round(pc.seconds || 0)} s`;
 }
 
 // Take back to your own turn; with no computer, one move.

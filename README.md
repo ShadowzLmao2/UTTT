@@ -12,6 +12,18 @@ It has both players or the computer on either side, three strengths, hints on ea
 
 To rebuild it after changing `core/uttt.c`, a switch in `core/config.py`, `data/weights.bin` or `web/page.html`, run `python run/build_web.py` (needs clang and wasm-ld from LLVM).
 
+## Use your computer's solver from your phone
+
+On the computer, build the solver once (`python build_solver.py` in `run`), then:
+
+```sh
+python phone.py
+```
+
+It prints an address. Open it on the phone, on the same Wi-Fi, and allow Python on private networks if Windows asks. The phone sends every position by itself and shows the computer's answer: exact up to 46 open squares (`--limit`), a deeper estimate before that. On Hard, the computer player uses the proven move. Answers are also printed and kept in `text/phone.txt`.
+
+The address holds a key (kept in `data/phone_key.txt`), so others on the network cannot use it. It is for your own network: do not forward the port on your router.
+
 ## Contents
 
 - [About](#about)

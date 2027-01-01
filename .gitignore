@@ -3,3 +3,5 @@ __pycache__/
 *.dll
 *.so
 *.tmp
+data/phone_key.txt
+text/phone.txt
