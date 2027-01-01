@@ -22,6 +22,8 @@ blockers: bool = False      # marks on no winnable line count as the same positi
 blockers_upto: int = 81     # only do that up to this many filled
 closed_boards: bool = False # ignore who won a board that can't help its winner
 four_way: bool = False      # new: 4 table entries per slot instead of 2
+history: bool = False       # new: try moves that cut off before first (much faster here)
+side_killers: bool = False  # new: each side remembers its own cutoff moves
 look_ahead: int = 65        # check the table for a winning reply up to this many filled (0: never)
 small_from: int = 59        # fuller positions than this use the small table (tested: was 63)
 

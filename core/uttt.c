@@ -44,6 +44,12 @@ static int low_bit(unsigned x) { unsigned long i; _BitScanForward(&i, x); return
 #define OPT_FOUR_WAY 0          // 4 entries per bucket instead of 2
 #endif
 #define WAYS (OPT_FOUR_WAY ? 4 : 2)
+#ifndef OPT_HISTORY
+#define OPT_HISTORY 0           // moves that caused cutoffs before are tried sooner
+#endif
+#ifndef OPT_SIDE_KILLERS
+#define OPT_SIDE_KILLERS 0      // each side keeps its own last cutoff moves
+#endif
 
 #define FULL 511
 typedef uint64_t u64;
@@ -264,10 +270,26 @@ typedef struct {
     u64 nodes;
     u64 expanded, probes;       // for the score: see uttt_work()
     int (*check)(void);         // nonzero stops
-    int stopped, ply, root_beta, killers[10];
+    int stopped, ply, root_beta, killers[20];
+#if OPT_HISTORY
+    int history[2][81];         // by side (ply parity): how often each move cut off
+#endif
     int at_move[LEVELS], move_count[LEVELS];
 } Thread;
-static __thread Thread thread = {.killers = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1}};
+static __thread Thread thread = {.killers = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                                             -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}};
+
+#if OPT_HISTORY
+// A move's history stays within +-HISTORY_MAX; old results fade as new ones arrive.
+#define HISTORY_MAX 40960
+#define HISTORY_SHIFT 3         // so history adds at most 5120 either way to a move score
+// Cutoffs nearer the start count for more: double for each 2 fewer squares filled.
+static inline int history_weight(int depth) {
+    int w = (80 - depth) / 2;
+    return 1 << (w > 12 ? 12 : w < 0 ? 0 : w);
+}
+static inline void history_add(int *h, int by) { *h += by - *h * (by < 0 ? -by : by) / HISTORY_MAX; }
+#endif
 
 // The state's address, hidden from the compiler: otherwise it builds it into
 // search() and looks the thread-local up on every node (slow, above all on Windows).
@@ -400,7 +422,14 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
     }
 
     // score moves, dropping immediate losses
-    int finishing = COMPLETES[my_won], last = th->killers[target + 1], count = 0;
+    int *killer = &th->killers[(OPT_SIDE_KILLERS ? (th->ply & 1) * 10 : 0) + target + 1];
+    int finishing = COMPLETES[my_won], last = *killer, count = 0;
+#if OPT_HISTORY
+    int *history = th->history[th->ply & 1];
+#define HISTORY(move) (history[move] >> HISTORY_SHIFT)
+#else
+#define HISTORY(move) 0
+#endif
     int scored[81], top = -0x7FFFFFFF;
 #ifdef UTTT_TRAIN
     Parts parts[81];
@@ -439,6 +468,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
             int score = SCALE * (200 * (int)(completes >> c & 1) + 40 * (twos >> c & 1) - 200) + play[c] + W_FREE;
             score += move == last ? killer_bonus : 0;
             score += move == first ? 1 << 22 : 0;
+            score += HISTORY(move);
 #ifdef UTTT_TRAIN
             parts[move] = (Parts){here, c, -1, 1, 0, move == last};
 #endif
@@ -458,6 +488,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
             score += COMPLETES[other] & ~reply & ~same_cell ? SCALE * 12 : 0;
             score += move == last ? killer_bonus : 0;
             score += move == first ? 1 << 22 : 0;
+            score += HISTORY(move);
 #ifdef UTTT_TRAIN
             parts[move] = (Parts){here, c, sent, 0, b == c, move == last};
 #endif
@@ -495,6 +526,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
             }
             if (move == last) score += SCALE * 10 + W_KILLER;
             if (move == first) score += 1 << 22;
+            score += HISTORY(move);
 #ifdef UTTT_TRAIN
             parts[move] = (Parts){here, c, sent, is_free, !is_free && b == c, move == last};
 #endif
@@ -555,7 +587,12 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
             if (value > at) {
                 at = value;
                 if (at >= beta) {
-                    th->killers[target + 1] = move;
+                    *killer = move;
+#if OPT_HISTORY
+                    int by = history_weight(depth);
+                    history_add(&history[move], by);
+                    for (int j = 0; j < i; j++) history_add(&history[scored[j] & 127], -by);   // tried, no cutoff
+#endif
 #ifdef UTTT_TRAIN
                     if (i && depth <= train_depth) {    // the earlier moves were mistakes
                         learn(&parts[move], i < 4 ? i : 4);
@@ -647,7 +684,7 @@ EXPORT void uttt_train_depth(int filled) { train_depth = filled; }
 #endif
 
 EXPORT void uttt_new_solve(void) {
-    for (int i = 0; i < 10; i++) thread.killers[i] = -1;
+    for (int i = 0; i < 20; i++) thread.killers[i] = -1;
 }
 
 // -2 if callback() stopped it.
@@ -662,6 +699,9 @@ EXPORT int uttt_search(u64 mine_lo, u64 mine_hi, u64 theirs_lo, u64 theirs_hi,
     th->nodes = 0;
     th->ply = 0;
     th->root_beta = beta;
+#if OPT_HISTORY
+    memset(th->history, 0, sizeof th->history);     // each question starts fresh
+#endif
     *move = -1;
     int result = search(th, mine, theirs, my_dead, their_dead, my_won, their_won,
                         closed, target, alpha, beta, move);

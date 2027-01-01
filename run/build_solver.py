@@ -68,7 +68,7 @@ def find_gcc() -> bool:
 
 
 SPEEDUPS = ("lazy_sort", "split_scoring", "hide_tls", "small_table_mb", "small_table_alone_mb",
-            "blockers", "closed_boards", "four_way",
+            "blockers", "closed_boards", "four_way", "history", "side_killers",
             "look_ahead", "small_from", "blockers_upto")
 
 

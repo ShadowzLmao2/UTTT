@@ -132,7 +132,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # (open squares, positions, seed)
 SETS = ((32, 200, 102), (34, 200, 103), (36, 80, 104), (38, 24, 105))
 SPLIT_SETS = ((38, 24, 105), (40, 16, 106))      # big enough to share between cores
-NEW = ("blockers", "closed_boards")
+NEW = ("history", "side_killers")
 
 
 def speed_worker(split: bool) -> None:

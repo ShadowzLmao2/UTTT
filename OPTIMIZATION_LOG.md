@@ -596,3 +596,32 @@ Tried each of the seven numbers in the move score about 40% lower and 60% higher
 (win board 200, two in a row 40, free choice -200, same board 10, room 10, threat 12,
 killer 10), counting positions on 338 solves. All 14 changes searched more, from +0.5%
 to +55%. The current numbers stay.
+
+## 2026-12-31: history move ordering (new switches, off until tested)
+
+`history = True` and `side_killers = True` in core/config.py, then `python run/build_solver.py`.
+
+- history: each side keeps a score per move. A move that causes a cutoff gains, moves
+  tried before it lose, cutoffs nearer the start count for more, old results fade.
+- side_killers: each side keeps its own remembered cutoff moves.
+
+Positions searched on 1,310 solves here (check / train / fresh sets):
+
+| switches on | check | train | fresh |
+|---|---|---|---|
+| none | 143.8M | 288.9M | 415.9M |
+| side_killers | 137.6M | 286.5M | 419.0M |
+| history | 94.9M | 161.2M | 238.8M |
+| both | 96.7M | 147.1M | 218.9M |
+
+All answers the same. Speed-optimized test builds with both on ran 44% faster (check),
+71% (fresh), 105% (38-40 open) and about 2.1x (42-44 open) on one thread here.
+side_killers alone is nearly nothing, so time `history` alone too. Not yet measured
+with many threads. With them on, the same position scores lower in hardPos.py (fewer
+positions searched), so rescore records with retest.py before comparing.
+
+Tried and not kept: a "can no longer win" bound from turn counting (-1.3% positions);
+exact table for a single open board (-2%, about 2% faster, maybe later); skipping the
+look-ahead for forced moves or limiting it to the first few moves (no better or worse);
+not storing forced positions (+3%); two remembered moves per board; retuning the hand
+move-ordering numbers with history on.
