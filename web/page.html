@@ -61,6 +61,7 @@ button.on { border:2px solid var(--ink); }
 [hidden] { display:none !important; }
 #list { font-size:13px; margin-top:6px; word-spacing:4px; overflow-wrap:anywhere; }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+#update { width:100%; margin-top:6px; }
 </style>
 </head>
 <body>
@@ -102,6 +103,7 @@ button.on { border:2px solid var(--ink); }
   </select>
 </div>
 <input id="computer" type="text" hidden placeholder="Your PC: code from phone.py" aria-label="Code or address from phone.py" autocomplete="off" autocapitalize="characters" spellcheck="false">
+<button class="ui" id="update" hidden>New version: tap to update</button>
 <div id="list"></div>
 </main>
 
@@ -1002,6 +1004,26 @@ if (!APP) {
     try { navigator.serviceWorker?.register("sw.js").catch(() => {}); } catch (error) {}
   }
 }
+// An installed copy says when the website has something newer.
+const VERSION = "__VERSION__";
+async function checkUpdate() {
+  if (APP || window.claude || linked && !pcCode || !/^https?:$/.test(location.protocol)) return;
+  try {
+    const answer = await fetch("version.txt", { cache: "no-store" });
+    if (answer.ok) $("update").hidden = (await answer.text()).trim() === VERSION;
+  } catch (error) {}      // offline
+}
+$("update").onclick = async () => {
+  $("update").textContent = "Updating…";
+  save();     // the game is still there afterwards
+  try {
+    const page = await fetch("./", { cache: "reload" });
+    if (!page.ok) throw new Error(page.status);
+    location.reload();
+  } catch (error) { $("update").textContent = "Could not update. Tap to try again."; }
+};
+checkUpdate();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdate(); });
 window.claude?.hot?.snapshot?.(kept);
 if (window.claude?.hot?.ready) window.claude.hot.ready(data => begin(data?.moves ? data : stored));
 else begin(window.claude?.hot?.data?.moves ? window.claude.hot.data : stored);

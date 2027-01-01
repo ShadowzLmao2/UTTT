@@ -7,8 +7,10 @@ self.addEventListener("install", event => {
 self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", event => {
   const { request } = event;
-  if (request.method !== "GET" || new URL(request.url).origin !== location.origin) return;
-  event.respondWith(fetch(request).then(response => {
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.origin !== location.origin || url.pathname.endsWith("version.txt")) return;
+  // Ask the website each time, not the browser's ten-minute copy.
+  event.respondWith(fetch(request, request.mode === "navigate" ? { cache: "no-cache" } : {}).then(response => {
     if (response.ok) { const copy = response.clone(); caches.open(CACHE).then(cache => cache.put(request, copy)); }
     return response;
   }).catch(() => caches.match(request, { ignoreSearch: true })));

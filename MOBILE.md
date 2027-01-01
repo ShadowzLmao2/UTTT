@@ -6,7 +6,8 @@ There are two ways to get the game onto a phone as an app.
 
 Put `docs` online with GitHub Pages (see the README), open the address on the phone, then use
 **Add to Home Screen** (iPhone: in Safari's share menu) or **Install app** (Android Chrome).
-It has its own icon, opens full screen and works offline.
+It has its own icon, opens full screen and works offline. You never download it again: when the
+website has a newer version, a **New version: tap to update** button appears under the board.
 
 ## 2. A real Android or iOS app (prepared, not built yet)
 
