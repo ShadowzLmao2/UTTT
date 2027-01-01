@@ -318,7 +318,7 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
         draw_eval_bar(screen, game, colors, hints)
         draw_panel(screen, game, colors, hints)
     if people:      # only the moves played
-        top: int = side_top() + px(210 if compact else 232)
+        top: int = side_top() + px(248 if compact else 270)
         if compact:
             screen.blit(get_font(px(26)).render("Moves", True, INK), (panel_left(), top))
             top += px(36)
@@ -326,10 +326,10 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
                      pygame.Rect(panel_left(), top, px(214), max(1, height - px(8) - top)))
     elif compact:     # one list, picked by tabs
         for i, (tab, title) in enumerate((("moves", "Moves"), ("history", "History"))):
-            spot: pygame.Rect = pygame.Rect(panel_left() + i * px(109), side_top() + px(210), px(105), px(28))
+            spot: pygame.Rect = pygame.Rect(panel_left() + i * px(109), side_top() + px(248), px(105), px(28))
             draw_button(screen, spot, title, selected=list_tab == tab)
             page_spots.append((spot, tab, 0))
-        area: pygame.Rect = pygame.Rect(panel_left(), side_top() + px(246), px(214), 0)
+        area: pygame.Rect = pygame.Rect(panel_left(), side_top() + px(284), px(214), 0)
         area.h = max(1, height - px(8) - area.y)
         if list_tab == "moves":
             draw_moves(screen, game, colors, hints, area)
@@ -339,7 +339,7 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
         draw_moves(screen, game, colors, hints,
                    pygame.Rect(px(12), side_top(), LEFT - px(24 + EVAL_STRIP), height - px(8) - side_top()))
         draw_history(screen, game, colors, hints,
-                     pygame.Rect(panel_left(), side_top() + px(232), px(214), height - px(240) - side_top()))
+                     pygame.Rect(panel_left(), side_top() + px(270), px(214), height - px(278) - side_top()))
     if settings_open:
         draw_settings(screen, game, blind, dark, hints)
     if entry is not None:
@@ -991,6 +991,11 @@ def draw_buttons(screen: pygame.Surface, game: Game) -> None:
         if usable:
             button_spots.append((part, pygame.K_z, mod))
 
+    spot = panel_button(3, 0)
+    spot.w = px(214)
+    draw_button(screen, spot, "Main Menu (N)")
+    button_spots.append((spot, pygame.K_n, 0))
+
     spot = panel_button(2, 1)       # settings button
     name: pygame.Surface = get_font(px(21)).render("Settings", True, INK)
     start: int = spot.centerx - (px(24) + name.get_width()) // 2     # 18 for the gear, 6 between
@@ -1269,8 +1274,14 @@ def draw_entry(screen: pygame.Surface) -> None:
     for i, (text, height, color) in enumerate(lines):
         label: pygame.Surface = get_font(px(height)).render(text, True, color)
         screen.blit(label, label.get_rect(midtop=(box.centerx, box.y + px(16 + i * 30))))
-    hint: pygame.Surface = get_font(px(20)).render("Ctrl+V: Paste    Enter: Load    Esc: Cancel", True, INK)
-    screen.blit(hint, hint.get_rect(midbottom=(box.centerx, box.bottom - px(14))))
+    button_spots.clear()    # only these can be clicked while the box is open
+    wide: int = (box.w - px(48)) // 3
+    for i, (text, key, mod) in enumerate((("Paste (Ctrl+V)", pygame.K_v, pygame.KMOD_CTRL),
+                                          ("Load (Enter)", pygame.K_RETURN, 0),
+                                          ("Cancel (Esc)", pygame.K_ESCAPE, 0))):
+        spot: pygame.Rect = pygame.Rect(box.x + px(12) + i * (wide + px(12)), box.bottom - px(48), wide, px(34))
+        draw_button(screen, spot, text)
+        button_spots.append((spot, key, mod))
 
 
 BOTH: int = 2
@@ -2188,7 +2199,7 @@ def main() -> None:
                 else:
                     list_tab = paged[0]
                 continue
-        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and entry is None:
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             pressed: tuple[int, int] | None = button_click(event.pos)
             if pressed is not None:     # a button does what its key does
                 key, mod = pressed
