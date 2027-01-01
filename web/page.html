@@ -815,7 +815,8 @@ function draw() {
     decided = true;
   }
   const visible = !twoPeople() && (hints || finished);
-  const reach = lead === null ? 0 : Math.sign(lead) * Math.sqrt(Math.abs(lead)) * (decided ? .5 : .47);
+  const drawn = Math.abs(lead) < .005 ? 0 : lead;     // a lead shown as 0.00 sits on the line
+  const reach = lead === null ? 0 : Math.sign(drawn) * Math.sqrt(Math.abs(drawn)) * (decided ? .5 : .47);
   $("bar").classList.toggle("hidden", !visible);
   $("fill").style.height = (50 + 100 * reach) + "%";
   $("amount").className = "amount" + (reach < 0 ? " top" : "");

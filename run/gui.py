@@ -44,7 +44,7 @@ from solver import PositionKey
 from build_solver import DATA
 
 # Computer and evaluation depth, in turns. 10 takes ~0.5s; +2 is ~10x slower.
-AI_DEPTH: int = 14
+AI_DEPTH: int = 15
 # +/- change it, from 1 to this.
 MAX_AI_DEPTH: int = 20
 
@@ -915,7 +915,8 @@ def draw_eval_bar(screen: pygame.Surface, game: Game, colors: Palette, hints: bo
     decided: bool = game.over or position_value(game) is not None
     share: float = 0.5
     if lead is not None:    # square root, so small leads show; both show until decided
-        share += math.copysign(math.sqrt(abs(lead)), lead) * (0.5 if decided else 0.47)
+        drawn: float = round(lead, 2)       # a lead shown as 0.00 sits on the line
+        share += math.copysign(math.sqrt(abs(drawn)), drawn) * (0.5 if decided else 0.47)
     height: int = BOARD * 3 + GAP * 2
     bar: pygame.Rect = pygame.Rect(LEFT - px(EVAL_STRIP), TOP + px(22), px(32), height - px(44))
     light: int = round(bar.h * share)
@@ -1896,8 +1897,8 @@ class Evaluator:
             self.close()
             self.pool, self.jobs, self.stale = multiprocessing.Pool(EVALUATORS), [], 0.0
         if not self.jobs and wanted:
-            # Depths 4, 6, 8... to setting, even.
-            top: int = ai_depth + ai_depth % 2
+            # Depths 4, 6, 8... to setting, even: odd ones round down, as +2 is ~10x slower.
+            top: int = max(4, ai_depth - ai_depth % 2)
             here: Game = copy.deepcopy(game)
             while True:
                 key = position_key(here)

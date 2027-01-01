@@ -113,7 +113,7 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | E | Set up a position: pick X, O or Erase (or press X, O, Backspace) and click squares, right click erases, choose who moves and where, then Enter (Esc cancels). Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. P then prints an 83 character code that L loads. The editor says whether a real game could reach the position. X won, O won and Draw mark a whole board, and the editor chooses what is inside it, and Fill in (F) adds marks to other boards when the position needs them to be reachable |
 | Ctrl+V | Load a copied position code straight away |
 | I | Choose what the AI plays: O, then X, then both, then off |
-| + / - | Change how many moves ahead the AI and the evaluations look (1 to 20; starts at 14, and each 2 more is about 10 times slower) |
+| + / - | Change how many moves ahead the AI and the evaluations look (1 to 20; starts at 15, and each 2 more is about 10 times slower) |
 | H | Hints on or off |
 | S | AI style: Search or Learned |
 | T | Top left on or off |
@@ -131,7 +131,7 @@ The buttons on the right are for playing. The settings screen (Esc) has the comp
 
 ### Evaluations
 
-A move the solver has no answer for yet shows an evaluation from -1 to 1: above 0 is good for X, below 0 is good for O. It comes from looking ahead as far as the depth setting (14 to start with; evaluations round odd numbers up). On the board, each number is written in the color of the player it favors, stronger the further it is from 0. The depth reached so far is shown beside it. The bar stretches small leads so they can be seen, so go by the number for how big one is. Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0. What is found in later positions is passed back to the moves that led there, so it is still shown after an undo.
+A move the solver has no answer for yet shows an evaluation from -1 to 1: above 0 is good for X, below 0 is good for O. It comes from looking ahead as far as the depth setting (15 to start with; evaluations round odd numbers down). On the board, each number is written in the color of the player it favors, stronger the further it is from 0. The depth reached so far is shown beside it. The bar stretches small leads so they can be seen, so go by the number for how big one is. Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0. What is found in later positions is passed back to the moves that led there, so it is still shown after an undo.
 
 The eval bar left of the board works like a chess engine's: the light part is X's share and the dark part O's, with the size of the lead written at the leader's end (1-0, 0-1 or ½-½ once decided). It is hidden when hints are off.
 
@@ -141,7 +141,7 @@ With top left on, only one of each set of rotated or mirrored moves is highlight
 
 ### Playing against the AI
 
-- The AI looks `AI_DEPTH` moves ahead (14 to start with, set at the top of `gui.py`).
+- The AI looks `AI_DEPTH` moves ahead (15 to start with, set at the top of `gui.py`).
 - Once 30 or fewer squares are open, it solves exactly if it can within 5 seconds.
 - Undo goes back to your own turn, and redo goes forward to it.
 - **AI Style** (S): Search is the usual AI. Learned uses a small neural net, about as strong as the search at depth 5, until 30 squares are open.
