@@ -54,6 +54,10 @@ button.on { border:2px solid var(--ink); }
 #pc { font-size:13px; margin:0 0 6px 42px; min-height:17px; }
 #computer { width:100%; min-height:40px; margin-bottom:6px; border:1px solid var(--faint); border-radius:8px; background:var(--face); color:var(--ink); font:13px Verdana, system-ui, sans-serif; padding:0 8px; }
 #heat { font-size:12px; margin:0 0 6px 42px; }
+.join { display:flex; gap:4px; min-width:0; }
+#code { min-width:0; width:100%; border:1px solid var(--faint); border-radius:8px; background:var(--face); color:var(--ink); font:16px Verdana, system-ui, sans-serif; text-transform:uppercase; text-align:center; }
+.room { display:flex; gap:8px; align-items:center; justify-content:space-between; font-size:14px; margin-bottom:6px; min-height:44px; }
+[hidden] { display:none !important; }
 #list { font-size:13px; margin-top:6px; word-spacing:4px; overflow-wrap:anywhere; }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
@@ -66,6 +70,13 @@ button.on { border:2px solid var(--ink); }
   <div class="board" id="board"></div>
 </div>
 <div class="eval" aria-live="polite"><b id="value">…</b><span id="note"></span></div>
+<div id="online" hidden>
+  <div class="row two" id="lobby">
+    <button class="ui" id="create">Create a game</button>
+    <div class="join"><input id="code" maxlength="6" placeholder="Code" aria-label="Game code" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="ui" id="join">Join</button></div>
+  </div>
+  <div class="room" id="room"><span id="status" role="status"></span><button class="ui" id="share">Share</button></div>
+</div>
 <div id="pc" hidden></div>
 <div id="heat" role="status" hidden></div>
 <div class="row">
@@ -79,6 +90,8 @@ button.on { border:2px solid var(--ink); }
     <option value="1">Computer plays O</option>
     <option value="0">Computer plays X</option>
     <option value="-1">Two players</option>
+    <option value="3">Online with a friend</option>
+    <option value="-2">Analysis board</option>
     <option value="2">Computer vs computer</option>
   </select>
   <select id="level" aria-label="Computer strength">
@@ -319,6 +332,202 @@ function heatText() {
   return ["", "Phone is warm", "Phone is hot", "Phone is very hot"][heat] + degrees + ": thinking less.";
 }
 
+// ---- Online play: two browsers talk to each other (PeerJS). No eval and no searching. ----
+const PEERJS = "https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js";
+const ROOM = "uttt-shadowz-", LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const online = () => rival === 3;
+const twoPeople = () => rival === -1 || rival === 3;
+const net = { role: null, code: "", token: "", guest: "", game: 1, hostX: true };    // remembered
+let peer = null, conn = null, life = 0, retry = 0, heard = 0, trouble = "", mine = false, theirs = false;
+const side = () => (net.role === "host") === net.hostX ? 0 : 1;
+const randomCode = length => Array.from(crypto.getRandomValues(new Uint8Array(length)), n => LETTERS[n % LETTERS.length]).join("");
+const remember = () => { try { localStorage.setItem("uttt-online", JSON.stringify(net)); } catch (error) {} };
+const send = message => { if (conn?.open) conn.send(message); };
+const sendState = () => send({ t: "state", moves, hostX: net.hostX, game: net.game });
+
+function validMoves(list) {
+  let g = newGame();
+  return Array.isArray(list) && list.length <= 81 && list.every(m => {
+    if (!Number.isInteger(m) || m < 0 || m > 80 || !legal(g, m / 9 | 0, m % 9)) return false;
+    g = played(g, m);
+    return true;
+  });
+}
+function loadPeer() {
+  if (window.Peer) return Promise.resolve();
+  return new Promise((done, fail) => {
+    const script = document.createElement("script");
+    script.src = PEERJS;
+    script.onload = done;
+    script.onerror = () => { script.remove(); fail(new Error("offline")); };
+    document.head.append(script);
+  });
+}
+function hangUp() {
+  life++;
+  clearTimeout(retry);
+  peer?.destroy();
+  peer = conn = null;
+}
+function leave() {
+  hangUp();
+  Object.assign(net, { role: null, code: "", token: "", guest: "", game: 1, hostX: true });
+  trouble = "";
+  mine = theirs = false;
+  try { localStorage.removeItem("uttt-online"); } catch (error) {}
+}
+function again(ms, why) {
+  trouble = why;
+  clearTimeout(retry);
+  retry = setTimeout(connect, ms);
+  draw();
+}
+// Open our end of the room; the guest then calls the host.
+async function connect() {
+  hangUp();
+  if (!online() || !net.role) return;
+  const now = life, current = () => now === life;
+  draw();
+  try { await loadPeer(); } catch (error) { if (current()) again(5000, "Cannot reach the online service. Check the connection."); return; }
+  if (!current()) return;
+  peer = net.role === "host" ? new Peer(ROOM + net.code) : new Peer();
+  peer.on("open", () => {
+    if (!current()) return;
+    trouble = "";
+    if (net.role === "guest") {
+      const call = peer.connect(ROOM + net.code, { reliable: true });
+      listen(call, current);
+      call.on("open", () => { if (current()) { conn = call; heard = Date.now(); send({ t: "hello", token: net.token }); draw(); } });
+      retry = setTimeout(() => { if (current() && !conn) again(1000, "No answer yet. Trying again."); }, 15000);
+    }
+    draw();
+  });
+  peer.on("connection", call => { if (current() && net.role === "host") listen(call, current); else call.close(); });
+  peer.on("disconnected", () => { if (current() && !peer.destroyed) peer.reconnect(); });
+  peer.on("error", error => {
+    if (!current()) return;
+    if (error.type === "peer-unavailable") again(3000, "No game with that code yet. The other player must have it open.");
+    else if (!conn) again(4000, "Connection problem. Trying again.");
+  });
+}
+function listen(call, current) {
+  call.on("data", data => { if (current()) receive(call, data); });
+  call.on("close", () => { if (current()) dropped(call); });
+}
+function dropped(call) {
+  if (call !== conn) return;
+  conn = null;
+  if (net.role === "guest") again(2000, "Lost the other player. Reconnecting.");
+  else draw();
+}
+function receive(call, data) {
+  if (!data || typeof data !== "object") return;
+  if (data.t === "hello" && net.role === "host") {
+    // The first to join owns the other seat, so a reload or a locked phone can come back.
+    if (typeof data.token !== "string" || (net.guest && net.guest !== data.token)) {
+      call.send({ t: "full" });
+      setTimeout(() => call.close(), 500);
+      return;
+    }
+    net.guest = data.token;
+    const old = conn;
+    conn = call;
+    if (old && old !== call) old.close();
+    heard = Date.now();
+    remember();
+    sendState();
+    return draw();
+  }
+  if (call !== conn) return;
+  heard = Date.now();
+  if (data.t === "full") { leave(); trouble = "That game already has two players."; draw(); }
+  else if (data.t === "state" && net.role === "guest" && validMoves(data.moves)) {
+    if (data.game !== net.game) mine = theirs = false;
+    net.game = data.game | 0;
+    net.hostX = !!data.hostX;
+    // A move of ours may have been lost on the way: send it again.
+    const ahead = moves.length === data.moves.length + 1 && data.moves.every((m, i) => m === moves[i])
+      && replay(data.moves).player === side();
+    if (ahead) send({ t: "move", game: net.game, n: data.moves.length, move: moves[moves.length - 1] });
+    else moves = data.moves.slice();
+    undone = [];
+    remember();
+    refresh();
+  } else if (data.t === "move") {
+    const g = replay(moves);
+    if (data.game === net.game && data.n === moves.length && g.player !== side()
+        && Number.isInteger(data.move) && legal(g, data.move / 9 | 0, data.move % 9)) {
+      moves.push(data.move);
+      refresh();
+    } else if (net.role === "host") sendState();
+    else send({ t: "sync" });
+  } else if (data.t === "sync" && net.role === "host") sendState();
+  else if (data.t === "rematch" && data.game === net.game) { theirs = true; rematch(); }
+}
+// Once both ask, the host starts a new game with the sides swapped.
+function rematch() {
+  if (net.role === "host" && mine && theirs && over(replay(moves))) {
+    mine = theirs = false;
+    moves = [];
+    net.game++;
+    net.hostX = !net.hostX;
+    remember();
+    sendState();
+    refresh();
+  } else draw();
+}
+// A sleeping phone often closes nothing: notice silence instead.
+setInterval(() => {
+  if (!conn || !online() || document.hidden) return;
+  send({ t: "ping" });
+  if (Date.now() - heard > 12000) { const quiet = conn; dropped(quiet); quiet.close(); }
+}, 3000);
+
+function host() {
+  leave();
+  Object.assign(net, { role: "host", code: randomCode(6) });
+  moves = []; undone = [];
+  remember();
+  refresh();
+  connect();
+}
+function join(text) {
+  const code = String(text).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (code.length !== 6) { trouble = "A code has 6 letters and numbers."; return draw(); }
+  leave();
+  Object.assign(net, { role: "guest", code, token: randomCode(16) });
+  moves = []; undone = [];
+  remember();
+  refresh();
+  connect();
+}
+const invite = () => !APP && /^https?:$/.test(location.protocol) ? `${location.origin}${location.pathname}?join=${net.code}` : net.code;
+
+function drawOnline(finished) {
+  $("online").hidden = !online();
+  if (!online()) return;
+  $("lobby").hidden = !!net.role;
+  $("room").hidden = !net.role;
+  let text = trouble;
+  if (net.role && conn) text = `You are ${"XO"[side()]}.` + (finished && mine ? " Waiting for them to accept the rematch."
+    : finished && theirs ? " They want a rematch." : " Connected.");
+  else if (net.role === "host" && !text) text = `Code ${net.code}. Waiting for the other player…`;
+  else if (net.role === "host") text = `Code ${net.code}. ${text}`;
+  else if (net.role && !text) text = `Joining ${net.code}…`;
+  $("status").textContent = text;
+  $("share").hidden = !(net.role === "host" && !conn);
+}
+$("create").onclick = host;
+$("join").onclick = () => join($("code").value);
+$("code").onkeydown = e => { if (e.key === "Enter") join($("code").value); };
+$("share").onclick = async () => {
+  const text = invite();
+  try {
+    if (navigator.share) await navigator.share(text.startsWith("http") ? { title: "Ultimate Tic-Tac-Toe", url: text } : { text });
+    else { await navigator.clipboard.writeText(text); $("share").textContent = "Copied"; setTimeout(() => $("share").textContent = "Share", 1500); }
+  } catch (error) {}
+};
+
 // A position changed: drop what was being worked out and start on this one.
 function refresh() {
   clearTimeout(waiting);
@@ -327,13 +536,13 @@ function refresh() {
   asked++;
   if (busy) { worker.terminate(); startWorker(); }
   const g = replay(moves);
-  if (!over(g) && (hints || computerTurn(g))) {
+  if (!over(g) && !twoPeople() && (hints || computerTurn(g))) {     // two people: no searching
     busy = true;
     worker.postMessage({ id: asked, moves, level: computerTurn(g) ? level : 2, heat });
   }
   save();
   draw();
-  if (linked && !over(g)) askPC(asked);
+  if (linked && !over(g) && !twoPeople()) askPC(asked);
 }
 
 // The computer's move, once its analysis is complete.
@@ -359,8 +568,10 @@ function reply() {
 function choose(move) {
   const g = replay(moves);
   if (computerTurn(g) || !legal(g, move / 9 | 0, move % 9)) return;
+  if (online() && (!conn || g.player !== side())) return;
   moves.push(move);
   undone = [];
+  if (online()) send({ t: "move", game: net.game, n: moves.length - 1, move });
   refresh();
 }
 
@@ -371,12 +582,15 @@ function draw() {
   $("title").innerHTML = failure ? failure
     : g.winner >= 0 ? `<span class="${g.winner ? "ot" : "xt"}">${"XO"[g.winner]} wins</span>`
     : finished ? "Draw"
-    : `<span class="${g.player ? "ot" : "xt"}">${"XO"[g.player]}</span> to play${g.target < 0 ? " in any lit board" : ""}` + (computerTurn(g) ? " — thinking" : "");
+    : online() && !conn ? "Online game"
+    : online() && g.player !== side() ? `Waiting for <span class="${g.player ? "ot" : "xt"}">${"XO"[g.player]}</span>`
+    : `${online() ? "Your turn: " : ""}<span class="${g.player ? "ot" : "xt"}">${"XO"[g.player]}</span> to play${g.target < 0 ? " in any lit board" : ""}` + (computerTurn(g) ? " — thinking" : "");
 
   const values = new Map(result ? result.rows.map(r => [r[0], r[1]]) : []);
   const complete = result && result.rows.length === legalMoves(g).length;
   const best = complete ? Math.max(...values.values()) : null;
-  const show = hints && !computerTurn(g);
+  const show = hints && !computerTurn(g) && !twoPeople();
+  const mayPlay = !computerTurn(g) && (!online() || (conn && g.player === side()));
   cells.forEach((cell, m) => {
     const b = m / 9 | 0, c = m % 9, open = legal(g, b, c);
     const owner = g.marks[0][b] >> c & 1 ? 0 : g.marks[1][b] >> c & 1 ? 1 : -1;
@@ -393,7 +607,7 @@ function draw() {
       label += ", " + text;
     }
     cell.innerHTML = inside;
-    cell.className = "cell" + (open && !computerTurn(g) ? " legal" : "") + (m === moves[moves.length - 1] ? " last" : "")
+    cell.className = "cell" + (open && mayPlay ? " legal" : "") + (m === moves[moves.length - 1] ? " last" : "")
       + (show && complete && result.proven && values.get(m) === best && best >= 0 ? " best" : "");
     cell.tabIndex = open ? 0 : -1;
     cell.setAttribute("aria-label", `Board ${b + 1}, square ${c + 1}, ${label}`);
@@ -416,7 +630,7 @@ function draw() {
     lead = g.player ? -pc.result : pc.result;
     decided = true;
   }
-  const visible = hints || finished;
+  const visible = !twoPeople() && (hints || finished);
   const reach = lead === null ? 0 : Math.sign(lead) * Math.sqrt(Math.abs(lead)) * (decided ? .5 : .47);
   $("bar").classList.toggle("hidden", !visible);
   $("fill").style.height = (50 + 100 * reach) + "%";
@@ -426,16 +640,21 @@ function draw() {
   $("value").className = lead > .004 ? "xt" : lead < -.004 ? "ot" : "";
   $("note").textContent = finished ? "" : !visible ? "" : decided ? "proven" : result ? `depth ${result.depth}` : "";
 
-  $("pc").hidden = !linked;
-  if (linked) $("pc").textContent = finished ? "" : computerText(g);
+  $("pc").hidden = !linked || twoPeople();
+  if (linked && !twoPeople()) $("pc").textContent = finished ? "" : computerText(g);
   if (show && !finished && pc?.move >= 0 && !(pc.mode === "exact" && pc.result < 0)) cells[pc.move].classList.add("best");
 
   $("heat").hidden = !heat;
   $("heat").textContent = heatText();
 
-  $("undo").disabled = !moves.length;
-  $("redo").disabled = !undone.length;
-  $("hints").classList.toggle("on", hints);
+  drawOnline(finished);
+  $("new").textContent = online() ? "Rematch" : "New";
+  $("new").disabled = online() && !(finished && conn);
+  $("undo").disabled = online() || !moves.length;
+  $("redo").disabled = online() || !undone.length;
+  $("hints").disabled = twoPeople();
+  $("level").disabled = twoPeople();
+  $("hints").classList.toggle("on", hints && !twoPeople());
   $("hints").setAttribute("aria-pressed", hints);
   $("list").textContent = moves.map((m, i) => (i % 2 ? "" : `${i / 2 + 1}. `) + `${(m / 9 | 0) + 1}\u2011${m % 9 + 1}`).join(" ");     // a hyphen that does not wrap
 }
@@ -459,14 +678,25 @@ function computerText(g) {
 function step(from, to) {
   do { if (!from.length) break; to.push(from.pop()); }
   while ((rival === 0 || rival === 1) && replay(moves).player === rival);
-  if (rival === 2) { rival = -1; $("rival").value = "-1"; }
+  if (rival === 2) { rival = -2; $("rival").value = "-2"; }
   refresh();
 }
 $("undo").onclick = () => step(moves, undone);
 $("redo").onclick = () => step(undone, moves);
-$("new").onclick = () => { moves = []; undone = []; refresh(); };
+$("new").onclick = () => {
+  if (!online()) { moves = []; undone = []; return refresh(); }
+  mine = true;
+  send({ t: "rematch", game: net.game });
+  rematch();
+};
 $("hints").onclick = () => { hints = !hints; refresh(); };
-$("rival").onchange = e => { rival = +e.target.value; refresh(); };
+$("rival").onchange = e => {
+  const was = rival;
+  rival = +e.target.value;
+  // Start clean going online, and coming back: no looking up a game that is still being played.
+  if (was === 3 || rival === 3) { leave(); moves = []; undone = []; }
+  refresh();
+};
 $("level").onchange = e => { level = +e.target.value; refresh(); };
 
 const kept = () => ({ moves, undone, hints, rival, level });
@@ -476,13 +706,21 @@ function begin(data) {
   $("rival").value = rival;
   $("level").value = level;
   startWorker();
-  refresh();
+  if (window.claude) $("rival").querySelector('[value="3"]').remove();    // the artifact frame blocks it
+  const invited = new URLSearchParams(location.search).get("join");
+  if (invited) try { history.replaceState(null, "", location.pathname); } catch (error) {}
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem("uttt-online")); } catch (error) {}
+  const same = saved?.code === String(invited).toUpperCase();
+  if (invited && !same) { rival = 3; $("rival").value = 3; refresh(); join(invited); }
+  else if (saved?.role && (rival === 3 || same)) { rival = 3; $("rival").value = 3; Object.assign(net, saved); refresh(); connect(); }
+  else refresh();
   if (sensor) { readHeat(); setInterval(() => { if (!document.hidden) readHeat(); }, 5000); }
 }
 // No reason to heat the phone for a screen nobody sees.
 document.addEventListener("visibilitychange", () => {
   if (!worker) return;
-  if (!document.hidden) return refresh();
+  if (!document.hidden) { heard = Date.now(); if (online() && net.role && !conn) connect(); return refresh(); }
   clearTimeout(waiting);
   asked++;
   if (busy) { worker.terminate(); startWorker(); }

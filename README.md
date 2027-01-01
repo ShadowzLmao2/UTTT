@@ -10,6 +10,8 @@ See [MOBILE.md](MOBILE.md) for installing it as an app.
 
 `docs/index.html` is the game as one web page, with the C solver compiled to WebAssembly. Open the file in a browser, or put it online with GitHub Pages: in the repository's **Settings → Pages**, choose **Deploy from a branch**, branch `main`, folder `/docs`. The address is then `https://shadowzlmao2.github.io/UTTT/`.
 
+**Online with a friend:** both open the page from the website (or the app). One picks *Online with a friend* → *Create a game* and shares the link or 6-letter code; the other joins. The browsers connect directly through [PeerJS](https://peerjs.com), a free outside service, so each player's IP address can be seen by the other. Two-person games (online or on one device) show no eval or hints and nothing is solved; use *Analysis board* for that.
+
 It has both players or the computer on either side, three strengths, hints on each move, the eval bar, undo and redo. It does not have the desktop GUI's saved results, position loading or learned AI. It solves exactly once 32 or fewer squares are open on Hard.
 
 To rebuild it after changing `core/uttt.c`, a switch in `core/config.py`, `data/weights.bin` or `web/page.html`, run `python run/build_web.py` (needs clang and wasm-ld from LLVM).

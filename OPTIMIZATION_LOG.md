@@ -655,3 +655,9 @@ been built yet.
 Native readers for Android and iOS (mobile/native), 4 heat levels lowering the exact limit,
 depth and time, and pausing longer; the browser falls back to watching a timed probe. Work
 stops while the page is hidden. Native code not yet compiled on a real toolchain.
+
+## 2027-01-01: online play
+
+PeerJS (loaded from jsdelivr only when used), 6-letter codes, reconnects after a reload or
+a locked phone, rematch swaps sides. Two-person games never search or show an eval.
+Tested with a stand-in for PeerJS; not yet with the real service.
