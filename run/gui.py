@@ -1049,8 +1049,10 @@ def menu_items(page: str, resume: bool) -> list[tuple[str, str]]:
     # (choice, button text)
     if page == "online":
         return [("host", "Create a Game"), ("join", "Join With Code"), ("back", "Back")]
+    if page == "play":      # X always moves first
+        return [("x", "X: You Go First"), ("o", "O: Computer Goes First"), ("back", "Back")]
     items: list[tuple[str, str]] = [("resume", "Continue")] if resume else []
-    return items + [("x", "Play as X"), ("o", "Play as O"), ("two", "Two Players"), ("online", "Play Online"),
+    return items + [("play", "Play"), ("two", "Two Players"), ("online", "Play Online"),
                     ("analysis", "Analysis Board"), ("watch", "Computer vs Computer"), ("quit", "Quit")]
 
 
@@ -1067,14 +1069,15 @@ def draw_menu(screen: pygame.Surface, page: str, resume: bool, picked: int, code
     menu_spots.clear()
     button_spots.clear()
     items: list[tuple[str, str]] = menu_items(page, resume)
-    extra: int = px(120) if page == "online" else 0
+    extra: int = {"online": px(120), "play": px(36)}.get(page, 0)
     top: int = max(px(8), (height - px(80 + 48 * len(items)) - extra) // 2)
 
     def line(text: str, size: int, y: int, color: Color) -> None:
         label: pygame.Surface = get_font(px(size)).render(text, True, color)
         screen.blit(label, label.get_rect(midtop=(width // 2, y)))
 
-    line("Ultimate Tic-Tac-Toe" if page == "main" else "Play Online", 46, top, colors[0])
+    titles: dict[str, str] = {"main": "Ultimate Tic-Tac-Toe", "play": "Pick Your Side", "online": "Play Online"}
+    line(titles[page], 46, top, colors[0])
     y: int = top + px(80)
     if page == "online":
         line("Type or paste a friend's code to join them:", 22, y, INK)
@@ -1084,7 +1087,9 @@ def draw_menu(screen: pygame.Surface, page: str, resume: bool, picked: int, code
         screen.blit(text, text.get_rect(center=box.center))
         if note:
             line(note, 20, y + px(84), WARN)
-        y += extra
+    elif page == "play":
+        line("X always goes first.", 22, y, INK)
+    y += extra
     for i, (choice, name) in enumerate(items):
         spot: pygame.Rect = pygame.Rect(width // 2 - px(150), y + i * px(48), px(300), px(40))
         draw_button(screen, spot, name, selected=i == picked)
@@ -2052,7 +2057,7 @@ def main() -> None:
                 if event.key in (pygame.K_UP, pygame.K_DOWN):
                     picked += 1 if event.key == pygame.K_DOWN else -1
                 elif event.key == pygame.K_ESCAPE:
-                    choice = "back" if menu == "online" else "resume" if resume else ""
+                    choice = "back" if menu != "main" else "resume" if resume else ""
                 elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                     # with a code typed, Enter on the first button joins it
                     choice = "join" if menu == "online" and code and picked == 0 else items[picked][0]
@@ -2064,8 +2069,8 @@ def main() -> None:
                     code, note = (code + online.clean_code(event.unicode))[:6], ""
             if choice == "quit":
                 break
-            if choice in ("online", "back"):
-                menu, picked, note = "online" if choice == "online" else "main", 0, ""
+            if choice in ("play", "online", "back"):
+                menu, picked, note = "main" if choice == "back" else choice, 0, ""
             elif choice == "join" and len(code) != 6:
                 note = "A code has 6 letters and numbers."
             elif choice == "resume":
