@@ -53,6 +53,7 @@ button.ui:disabled { opacity:.4; }
 button.on { border:2px solid var(--ink); }
 #pc { font-size:13px; margin:0 0 6px 42px; min-height:17px; }
 #computer { width:100%; min-height:40px; margin-bottom:6px; border:1px solid var(--faint); border-radius:8px; background:var(--face); color:var(--ink); font:13px Verdana, system-ui, sans-serif; padding:0 8px; }
+#heat { font-size:12px; margin:0 0 6px 42px; }
 #list { font-size:13px; margin-top:6px; word-spacing:4px; overflow-wrap:anywhere; }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
@@ -66,6 +67,7 @@ button.on { border:2px solid var(--ink); }
 </div>
 <div class="eval" aria-live="polite"><b id="value">…</b><span id="note"></span></div>
 <div id="pc" hidden></div>
+<div id="heat" role="status" hidden></div>
 <div class="row">
   <button class="ui" id="new">New</button>
   <button class="ui" id="undo">Undo</button>
@@ -112,6 +114,19 @@ const replay = moves => moves.reduce(played, newGame());
 <script id="engine" type="text/plain">
 // Runs in a worker: the C solver (core/uttt.c) as WebAssembly.
 const AHEAD_WIN = 1000000, EXACT = [14, 24, 32];
+// Limits by how hot the device is (0 fine ... 3 very hot).
+const COOLING = [{ exact: 32, depth: 14, time: 1 }, { exact: 30, depth: 12, time: .6 },
+                 { exact: 26, depth: 8, time: .3 }, { exact: 18, depth: 4, time: .15 }];
+let probed = -1e9;
+// Time for a fixed piece of work: a hot phone lowers its clock, so this gets longer.
+function probe() {
+  if (performance.now() - probed < 5000) return;
+  const begun = performance.now();
+  let x = 1;
+  for (let i = 0; i < 3000000; i++) x = (Math.imul(x, 48271) + i) | 0;
+  probed = performance.now();
+  postMessage({ probe: probed - begun, x });
+}
 let C, statePtr, outPtr;
 const bytes = text => Uint8Array.from(atob(text), ch => ch.charCodeAt(0));
 async function start(wasm, weights) {
@@ -149,7 +164,8 @@ function reaches(g, goal) {
 }
 const estimate = v => v > AHEAD_WIN - 1000 ? 1 : v < 1000 - AHEAD_WIN ? -1 : Math.max(-.99, Math.min(.99, Math.tanh(v / 200)));
 
-function analyse({ id, moves, level }) {
+function analyse({ id, moves, level, heat = 0 }) {
+  const cool = COOLING[heat];
   const g = replay(moves), list = legalMoves(g), kids = list.map(m => played(g, m));
   let open = 0;
   for (let b = 0; b < 9; b++) if (!(g.closed >> b & 1))
@@ -157,7 +173,7 @@ function analyse({ id, moves, level }) {
   // [move, value for the mover, small tie-break]
   const send = (rows, depth, proven, done) => postMessage({ id, rows, depth, proven, done });
   const ended = k => k.winner >= 0 ? 1 : k.closed === FULL ? 0 : null;
-  if (open <= EXACT[level]) {
+  if (open <= Math.min(EXACT[level], cool.exact)) {
     const hunch = kids.map(k => ended(k) ?? estimate(-look(k, 3)));
     const rows = [];
     C.uttt_new_solve();
@@ -168,7 +184,7 @@ function analyse({ id, moves, level }) {
     });
     return;
   }
-  const deepest = [2, 6, 14][level], budget = [300, 900, 1800][level], begun = performance.now();
+  const deepest = Math.min([2, 6, 14][level], cool.depth), budget = [300, 900, 1800][level] * cool.time, begun = performance.now();
   for (let depth = 2; depth <= deepest; depth += 2) {
     const rows = [];
     for (let i = 0; i < list.length; i++) {
@@ -184,7 +200,7 @@ let ready;
 onmessage = async ({ data }) => {
   try {
     if (data.wasm) ready = start(data.wasm, data.weights);
-    else { await ready; analyse(data); }
+    else { await ready; probe(); analyse(data); }
   } catch (error) { postMessage({ error: String(error.message || error) }); }
 };
 </script>
@@ -258,6 +274,7 @@ function startWorker() {
   const source = $("rules").textContent + $("engine").textContent;
   worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
   worker.onmessage = ({ data }) => {
+    if (data.probe !== undefined) { if (!sensor) slowed(data.probe); return; }
     if (data.error) { failure = data.error; busy = false; return draw(); }
     if (data.id !== asked) return;
     if (data.rows) result = data;
@@ -267,6 +284,39 @@ function startWorker() {
   worker.onerror = () => { failure = "The engine could not start in this browser."; busy = false; draw(); };
   worker.postMessage({ wasm: WASM, weights: WEIGHTS });
   busy = false;
+}
+
+// Heat: the app asks Android or iOS; a browser cannot, so there we watch for slowing down.
+const REST = [0, 500, 2000, 5000];        // extra pause before the computer moves
+let heat = 0, celsius = null, fastest = Infinity;
+const recent = [];
+function slowed(ms) {
+  fastest = Math.min(fastest, ms);
+  recent.push(ms);
+  if (recent.length > 3) recent.shift();
+  if (recent.length < 3) return;
+  const ratio = [...recent].sort((a, b) => a - b)[1] / fastest;
+  setHeat(ratio > 1.8 ? 2 : ratio > 1.35 ? 1 : 0);
+}
+function setHeat(level) {
+  const hotter = level > heat;
+  heat = level;
+  if (hotter && level > 1 && busy) refresh();      // drop the heavy search for a lighter one
+  else draw();
+}
+const sensor = window.Capacitor?.Plugins?.Thermal;
+async function readHeat() {
+  try {
+    const state = await sensor.getState();
+    celsius = state.celsius ?? null;
+    setHeat(Math.max(0, Math.min(3, state.level | 0)));
+  } catch (error) {}
+}
+function heatText() {
+  if (!heat) return "";
+  const degrees = celsius === null ? "" : ` (battery ${Math.round(celsius)} °C)`;
+  if (!sensor) return "Running slower than before, maybe from heat: thinking less.";
+  return ["", "Phone is warm", "Phone is hot", "Phone is very hot"][heat] + degrees + ": thinking less.";
 }
 
 // A position changed: drop what was being worked out and start on this one.
@@ -279,7 +329,7 @@ function refresh() {
   const g = replay(moves);
   if (!over(g) && (hints || computerTurn(g))) {
     busy = true;
-    worker.postMessage({ id: asked, moves, level: computerTurn(g) ? level : 2 });
+    worker.postMessage({ id: asked, moves, level: computerTurn(g) ? level : 2, heat });
   }
   save();
   draw();
@@ -292,7 +342,7 @@ function reply() {
   const play = move => {
     const id = asked;
     clearTimeout(waiting);
-    waiting = setTimeout(() => { if (id === asked) { moves.push(move); undone = []; refresh(); } }, rival === 2 ? 600 : 300);
+    waiting = setTimeout(() => { if (id === asked) { moves.push(move); undone = []; refresh(); } }, (rival === 2 ? 600 : 300) + REST[heat]);
   };
   if (linked && level === 2) {       // Hard takes the computer's proven move
     if (pc?.mode === "exact" && pc.result >= 0) return play(pc.move);
@@ -380,6 +430,9 @@ function draw() {
   if (linked) $("pc").textContent = finished ? "" : computerText(g);
   if (show && !finished && pc?.move >= 0 && !(pc.mode === "exact" && pc.result < 0)) cells[pc.move].classList.add("best");
 
+  $("heat").hidden = !heat;
+  $("heat").textContent = heatText();
+
   $("undo").disabled = !moves.length;
   $("redo").disabled = !undone.length;
   $("hints").classList.toggle("on", hints);
@@ -424,7 +477,16 @@ function begin(data) {
   $("level").value = level;
   startWorker();
   refresh();
+  if (sensor) { readHeat(); setInterval(() => { if (!document.hidden) readHeat(); }, 5000); }
 }
+// No reason to heat the phone for a screen nobody sees.
+document.addEventListener("visibilitychange", () => {
+  if (!worker) return;
+  if (!document.hidden) return refresh();
+  clearTimeout(waiting);
+  asked++;
+  if (busy) { worker.terminate(); startWorker(); }
+});
 let stored = null;
 try { stored = JSON.parse(localStorage.getItem("uttt")); } catch (error) {}
 if (APP) {

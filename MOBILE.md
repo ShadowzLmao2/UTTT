@@ -36,9 +36,21 @@ For iOS, after `npx cap add ios`, add to `ios/App/App/Info.plist`:
 <string>Connects to the solver on your computer.</string>
 ```
 
+### Heat
+
+The app slows its thinking as the phone heats up: fewer squares solved exactly, shallower
+estimates and longer pauses. Android reports its own heat level and the battery's temperature;
+iOS reports only a level. A browser can read neither, so the web version only notices when it
+has become slower than earlier in the same visit (a rough guess: power saving looks the same).
+
+- Android: `npm run android` adds the reader (`native/android`) to the project by itself.
+- iOS: in Xcode, add both files in `mobile/native/ios` to the **App** target, then open
+  `Main.storyboard`, select the view controller and set its class to `MainViewController`
+  (module **App**).
+
 ## Still to do
 
-- Build and try it on a real phone (neither app has been built yet).
+- Build and try it on a real phone (neither app has been built yet, nor the heat readers compiled).
 - Check the computer link on Android and iOS.
 - App icon and splash screen: `npx @capacitor/assets generate` from `mobile/resources/icon.png`.
 - Choose the final app ID in `mobile/capacitor.config.json` before the first store upload.

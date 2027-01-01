@@ -6,7 +6,7 @@
   "scripts": {
     "web": "node copy-web.js",
     "sync": "node copy-web.js && cap sync",
-    "android": "node copy-web.js && cap sync android && cap open android",
+    "android": "node copy-web.js && node add-native.js && cap sync android && cap open android",
     "ios": "node copy-web.js && cap sync ios && cap open ios"
   },
   "dependencies": {

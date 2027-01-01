@@ -649,3 +649,9 @@ arrives (0.2 s here, from solves still running at 8 s).
 Installable, offline web version (docs/manifest.webmanifest, sw.js, icons), Capacitor 8
 project in mobile/, a computer-address box for the app, steps in MOBILE.md. No app has
 been built yet.
+
+## 2027-01-01: the mobile version eases off when hot
+
+Native readers for Android and iOS (mobile/native), 4 heat levels lowering the exact limit,
+depth and time, and pausing longer; the browser falls back to watching a timed probe. Work
+stops while the page is hidden. Native code not yet compiled on a real toolchain.
