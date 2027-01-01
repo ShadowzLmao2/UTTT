@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<!-- Source of docs/index.html. Edit this, then run: python run/build_web.py -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ultimate Tic-Tac-Toe</title>
+<meta name="claude:search" content="Ultimate Tic-Tac-Toe you can play on a phone or computer, against the computer or with two players. Nine small boards, a chess-style evaluation bar, a number on each legal move, undo and redo. Also called super or meta tic-tac-toe.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1e2028">
+<style>
+:root { --paper:#1e2028; --ink:#e8e6e1; --faint:#545866; --face:#2b2e38; --x:#ef4b4b; --o:#54b8b8; --lit:#2e463e; }
+@media (prefers-color-scheme: light) { :root { --paper:#fefdfb; --ink:#373a48; --faint:#c8c2ba; --face:#f1eeea; --x:#cd2828; --o:#2f8080; --lit:#deeee2; } }
+* { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+body { background:var(--paper); color:var(--ink); font:16px/1.3 Verdana, system-ui, sans-serif;
+  padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left)); }
+main { --size:min(calc(100vw - 62px), calc(100vh - 230px), 600px); --size:min(calc(100vw - 62px), calc(100dvh - 230px), 600px);
+  width:calc(var(--size) + 42px); min-width:300px; margin:0 auto; }
+h1 { font-size:18px; font-weight:400; text-align:center; min-height:26px; margin-bottom:8px; }
+.play { display:flex; gap:10px; justify-content:center; }
+.bar { position:relative; width:32px; height:var(--size); min-height:258px; background:#403d39; border:1px solid var(--faint); overflow:hidden; flex:none; }
+.bar.hidden { visibility:hidden; }
+.fill { position:absolute; left:0; right:0; bottom:0; height:50%; background:#f0efea; transition:height .25s; }
+.mid { position:absolute; left:0; right:0; top:50%; border-top:2px solid var(--faint); }
+.amount { position:absolute; left:0; right:0; bottom:4px; text-align:center; font-size:11px; color:#403d39; }
+.amount.top { top:4px; bottom:auto; color:#f0efea; }
+.board { width:var(--size); height:var(--size); min-width:258px; min-height:258px; display:grid; grid-template:repeat(3,1fr)/repeat(3,1fr); gap:2.4%; touch-action:manipulation; }
+.small { position:relative; display:grid; grid-template:repeat(3,1fr)/repeat(3,1fr); border-radius:8px; gap:1px; background:var(--faint); border:1px solid transparent; }
+.small.lit { outline:3px solid var(--lit); }
+.cell { position:relative; border:0; background:var(--paper); color:var(--ink); font:inherit; display:flex; align-items:center; justify-content:center; }
+.small.lit .cell { background:var(--lit); }
+.cell:focus-visible { outline:2px solid var(--ink); outline-offset:-2px; }
+.cell.legal { cursor:pointer; }
+.cell.best { box-shadow:inset 0 0 0 2px var(--ink); }
+.cell.last { box-shadow:inset 0 -3px 0 var(--ink); }
+.cell svg { width:64%; height:64%; }
+.note { font-size:clamp(8px, calc(var(--size) / 44), 12px); }
+.big { position:absolute; inset:0; display:none; align-items:center; justify-content:center; background:color-mix(in srgb, var(--paper) 80%, transparent); pointer-events:none; }
+.big svg { width:80%; height:80%; }
+.small.won .big { display:flex; }
+.x { stroke:var(--x); } .o { stroke:var(--o); }
+.xt { color:var(--x); } .ot { color:var(--o); }
+.eval { display:flex; justify-content:space-between; align-items:baseline; margin:10px 0 8px 42px; }
+.eval b { font-size:28px; font-weight:400; }
+.eval span { font-size:13px; }
+.row { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-bottom:6px; }
+.row.two { grid-template-columns:3fr 2fr; }
+button.ui, select { min-height:44px; border:1px solid var(--faint); border-radius:8px; background:var(--face); color:var(--ink); font:14px Verdana, system-ui, sans-serif; padding:0 6px; }
+button.ui:disabled { opacity:.4; }
+button.on { border:2px solid var(--ink); }
+#list { font-size:13px; margin-top:6px; word-spacing:4px; overflow-wrap:anywhere; }
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1 id="title">Loading…</h1>
+<div class="play">
+  <div class="bar" id="bar" aria-hidden="true"><div class="fill" id="fill"></div><div class="mid"></div><div class="amount" id="amount"></div></div>
+  <div class="board" id="board"></div>
+</div>
+<div class="eval" aria-live="polite"><b id="value">…</b><span id="note"></span></div>
+<div class="row">
+  <button class="ui" id="new">New</button>
+  <button class="ui" id="undo">Undo</button>
+  <button class="ui" id="redo">Redo</button>
+  <button class="ui" id="hints">Hints</button>
+</div>
+<div class="row two">
+  <select id="rival" aria-label="Opponent">
+    <option value="1">Computer plays O</option>
+    <option value="0">Computer plays X</option>
+    <option value="-1">Two players</option>
+    <option value="2">Computer vs computer</option>
+  </select>
+  <select id="level" aria-label="Computer strength">
+    <option value="0">Easy</option>
+    <option value="1">Medium</option>
+    <option value="2" selected>Hard</option>
+  </select>
+</div>
+<div id="list"></div>
+</main>
+
+<script id="rules">
+// Rules shared by the page and the engine. Boards and cells are 0-8; each board is a 9-bit mask.
+const LINES = [0o007, 0o070, 0o700, 0o111, 0o222, 0o444, 0o421, 0o124], FULL = 511;
+const wins = m => LINES.some(l => (m & l) === l);
+function newGame() { return { marks: [Array(9).fill(0), Array(9).fill(0)], won: [0, 0], closed: 0, player: 0, target: -1, winner: -1 }; }
+const over = g => g.winner >= 0 || g.closed === FULL;
+const legal = (g, b, c) => !over(g) && !(g.closed >> b & 1) && (g.target < 0 || g.target === b) && !((g.marks[0][b] | g.marks[1][b]) >> c & 1);
+function legalMoves(g) { const out = []; for (let m = 0; m < 81; m++) if (legal(g, m / 9 | 0, m % 9)) out.push(m); return out; }
+function played(g, move) {          // a new game with the move made
+  const b = move / 9 | 0, c = move % 9, p = g.player;
+  const n = { marks: [g.marks[0].slice(), g.marks[1].slice()], won: g.won.slice(), closed: g.closed, player: 1 - p, target: -1, winner: g.winner };
+  n.marks[p][b] |= 1 << c;
+  if (wins(n.marks[p][b])) { n.won[p] |= 1 << b; n.closed |= 1 << b; if (wins(n.won[p])) n.winner = p; }
+  else if ((n.marks[0][b] | n.marks[1][b]) === FULL) n.closed |= 1 << b;
+  n.target = n.closed >> c & 1 ? -1 : c;
+  return n;
+}
+const replay = moves => moves.reduce(played, newGame());
+</script>
+
+<script id="engine" type="text/plain">
+// Runs in a worker: the C solver (core/uttt.c) as WebAssembly.
+const AHEAD_WIN = 1000000, EXACT = [14, 24, 32];
+let C, statePtr, outPtr;
+const bytes = text => Uint8Array.from(atob(text), ch => ch.charCodeAt(0));
+async function start(wasm, weights) {
+  C = (await WebAssembly.instantiate(bytes(wasm), {})).instance.exports;
+  if (!C.uttt_init(1000000n)) throw new Error("not enough memory");
+  statePtr = C.calloc(24, 4); outPtr = C.calloc(4, 8);
+  try {           // learned move ordering; the search is right without it, only slower
+    const raw = new Response(new Blob([bytes(weights)]).stream().pipeThrough(new DecompressionStream("deflate")));
+    const values = new Uint8Array(await raw.arrayBuffer()), ptr = C.calloc(values.length, 1);
+    new Uint8Array(C.memory.buffer, ptr, values.length).set(values);
+    C.uttt_set_weights(ptr, values.length / 2);
+  } catch (error) {}
+}
+// Value for the mover from a fixed-depth search.
+function look(g, depth) {
+  new Int32Array(C.memory.buffer, statePtr, 24).set([...g.marks[0], ...g.marks[1], ...g.won, g.closed, g.player, g.target, g.winner]);
+  if (!C.uttt_lookwindow(statePtr, depth, -AHEAD_WIN, AHEAD_WIN, outPtr)) throw new Error("not enough memory");
+  return new Int32Array(C.memory.buffer, outPtr, 1)[0];
+}
+// Can the player to move reach `goal` (1 win, 0 draw)? Exact. Same packing as solver.pack().
+function reaches(g, goal) {
+  const p = g.player, sides = [0n, 0n], dead = [0, 0];
+  for (let b = 0; b < 9; b++) {
+    const shut = g.closed >> b & 1;
+    [p, 1 - p].forEach((who, i) => {
+      let m = g.marks[who][b];
+      if (shut) m = g.won[1 - who] >> b & 1 ? 0 : FULL;
+      sides[i] |= BigInt(m) << BigInt(9 * b);
+      if (shut ? !(g.won[who] >> b & 1) : !wins(FULL & ~g.marks[1 - who][b])) dead[i] |= 1 << b;
+    });
+  }
+  const low = (1n << 63n) - 1n;
+  return C.uttt_search(sides[0] & low, sides[0] >> 63n, sides[1] & low, sides[1] >> 63n, dead[0], dead[1],
+    g.won[p], g.won[1 - p], g.closed, g.target, goal - 1, goal, 0, outPtr, outPtr + 8) >= goal;
+}
+const estimate = v => v > AHEAD_WIN - 1000 ? 1 : v < 1000 - AHEAD_WIN ? -1 : Math.max(-.99, Math.min(.99, Math.tanh(v / 200)));
+
+function analyse({ id, moves, level }) {
+  const g = replay(moves), list = legalMoves(g), kids = list.map(m => played(g, m));
+  let open = 0;
+  for (let b = 0; b < 9; b++) if (!(g.closed >> b & 1))
+    for (let c = 0; c < 9; c++) if (!((g.marks[0][b] | g.marks[1][b]) >> c & 1)) open++;
+  // [move, value for the mover, small tie-break]
+  const send = (rows, depth, proven, done) => postMessage({ id, rows, depth, proven, done });
+  const ended = k => k.winner >= 0 ? 1 : k.closed === FULL ? 0 : null;
+  if (open <= EXACT[level]) {
+    const hunch = kids.map(k => ended(k) ?? estimate(-look(k, 3)));
+    const rows = [];
+    C.uttt_new_solve();
+    kids.forEach((k, i) => {
+      const value = ended(k) ?? (reaches(k, 1) ? -1 : reaches(k, 0) ? 0 : 1);
+      rows.push([list[i], value, hunch[i]]);
+      send(rows, 0, true, rows.length === list.length);
+    });
+    return;
+  }
+  const deepest = [2, 6, 14][level], budget = [300, 900, 1800][level], begun = performance.now();
+  for (let depth = 2; depth <= deepest; depth += 2) {
+    const rows = [];
+    for (let i = 0; i < list.length; i++) {
+      rows.push([list[i], ended(kids[i]) ?? estimate(-look(kids[i], depth - 1)), 0]);
+      if (depth > 2 && performance.now() - begun > budget * 1.5) return send(null, depth - 2, false, true);
+    }
+    const last = depth >= deepest || performance.now() - begun > budget / 3 || rows.some(r => r[1] === 1);
+    send(rows, depth, false, last);
+    if (last) return;
+  }
+}
+let ready;
+onmessage = async ({ data }) => {
+  try {
+    if (data.wasm) ready = start(data.wasm, data.weights);
+    else { await ready; analyse(data); }
+  } catch (error) { postMessage({ error: String(error.message || error) }); }
+};
+</script>
+
+<script>
+const WASM = "__WASM__";
+const WEIGHTS = "__WEIGHTS__";
+const $ = id => document.getElementById(id);
+const mark = (p, extra = "") => p === 0
+  ? `<svg viewBox="0 0 10 10" ${extra}><path class="x" d="M1.5 1.5 8.5 8.5M8.5 1.5 1.5 8.5" stroke-width="1.4" stroke-linecap="round" fill="none"/></svg>`
+  : `<svg viewBox="0 0 10 10" ${extra}><circle class="o" cx="5" cy="5" r="3.6" stroke-width="1.4" fill="none"/></svg>`;
+
+let moves = [], undone = [], hints = true, rival = 1, level = 2;
+let result = null;              // newest analysis of the position shown
+let worker = null, busy = false, asked = 0, waiting = 0, failure = "";
+
+const cells = [], smalls = [];
+for (let b = 0; b < 9; b++) {
+  const small = document.createElement("div");
+  small.className = "small";
+  for (let c = 0; c < 9; c++) {
+    const cell = document.createElement("button");
+    cell.className = "cell";
+    cell.onclick = () => choose(b * 9 + c);
+    small.append(cell);
+    cells.push(cell);
+  }
+  const big = document.createElement("div");
+  big.className = "big";
+  small.append(big);
+  smalls.push(small);
+  $("board").append(small);
+}
+
+const computerTurn = g => !over(g) && (rival === 2 || rival === g.player);
+
+function startWorker() {
+  const source = $("rules").textContent + $("engine").textContent;
+  worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
+  worker.onmessage = ({ data }) => {
+    if (data.error) { failure = data.error; busy = false; return draw(); }
+    if (data.id !== asked) return;
+    if (data.rows) result = data;
+    if (data.done) { busy = false; reply(); }
+    draw();
+  };
+  worker.onerror = () => { failure = "The engine could not start in this browser."; busy = false; draw(); };
+  worker.postMessage({ wasm: WASM, weights: WEIGHTS });
+  busy = false;
+}
+
+// A position changed: drop what was being worked out and start on this one.
+function refresh() {
+  clearTimeout(waiting);
+  result = null;
+  asked++;
+  if (busy) { worker.terminate(); startWorker(); }
+  const g = replay(moves);
+  if (!over(g) && (hints || computerTurn(g))) {
+    busy = true;
+    worker.postMessage({ id: asked, moves, level: computerTurn(g) ? level : 2 });
+  }
+  save();
+  draw();
+}
+
+// The computer's move, once its analysis is complete.
+function reply() {
+  if (!result || !computerTurn(replay(moves))) return;
+  const slack = level === 0 ? .15 : .004;
+  const best = Math.max(...result.rows.map(r => r[1]));
+  let pool = result.rows.filter(r => r[1] >= best - (result.proven ? 0 : slack));
+  if (result.proven) { const tie = Math.max(...pool.map(r => r[2])); pool = pool.filter(r => r[2] >= tie - .004); }
+  const move = pool[Math.random() * pool.length | 0][0];
+  const id = asked;
+  waiting = setTimeout(() => { if (id === asked) { moves.push(move); undone = []; refresh(); } }, rival === 2 ? 600 : 300);
+}
+
+function choose(move) {
+  const g = replay(moves);
+  if (computerTurn(g) || !legal(g, move / 9 | 0, move % 9)) return;
+  moves.push(move);
+  undone = [];
+  refresh();
+}
+
+const signed = v => Math.abs(v) < .005 ? "0.00" : (v > 0 ? "+" : "") + v.toFixed(2);
+
+function draw() {
+  const g = replay(moves), finished = over(g);
+  $("title").innerHTML = failure ? failure
+    : g.winner >= 0 ? `<span class="${g.winner ? "ot" : "xt"}">${"XO"[g.winner]} wins</span>`
+    : finished ? "Draw"
+    : `<span class="${g.player ? "ot" : "xt"}">${"XO"[g.player]}</span> to play${g.target < 0 ? " in any lit board" : ""}` + (computerTurn(g) ? " — thinking" : "");
+
+  const values = new Map(result ? result.rows.map(r => [r[0], r[1]]) : []);
+  const complete = result && result.rows.length === legalMoves(g).length;
+  const best = complete ? Math.max(...values.values()) : null;
+  const show = hints && !computerTurn(g);
+  cells.forEach((cell, m) => {
+    const b = m / 9 | 0, c = m % 9, open = legal(g, b, c);
+    const owner = g.marks[0][b] >> c & 1 ? 0 : g.marks[1][b] >> c & 1 ? 1 : -1;
+    let inside = owner >= 0 ? mark(owner) : "";
+    let label = owner >= 0 ? "XO"[owner] : "empty";
+    if (open && show && values.has(m)) {
+      const v = values.get(m), x = g.player ? -v : v;
+      const text = result.proven || Math.abs(v) === 1 ? (v > 0 ? "W" : v < 0 ? "L" : "D") : signed(x);
+      inside = `<span class="note ${Math.abs(x) < .005 ? "" : x > 0 ? "xt" : "ot"}">${text}</span>`;
+      label += ", " + text;
+    }
+    cell.innerHTML = inside;
+    cell.className = "cell" + (open && !computerTurn(g) ? " legal" : "") + (m === moves[moves.length - 1] ? " last" : "")
+      + (show && complete && result.proven && values.get(m) === best && best >= 0 ? " best" : "");
+    cell.tabIndex = open ? 0 : -1;
+    cell.setAttribute("aria-label", `Board ${b + 1}, square ${c + 1}, ${label}`);
+  });
+  smalls.forEach((small, b) => {
+    const winner = g.won[0] >> b & 1 ? 0 : g.won[1] >> b & 1 ? 1 : -1;
+    small.classList.toggle("lit", !finished && !(g.closed >> b & 1) && (g.target < 0 || g.target === b));
+    small.classList.toggle("won", winner >= 0);
+    small.lastElementChild.innerHTML = winner >= 0 ? mark(winner) : "";
+  });
+
+  // Evaluation, from X's side.
+  let lead = null, decided = false;
+  if (finished) { lead = g.winner < 0 ? 0 : g.winner ? -1 : 1; decided = true; }
+  else if (complete && (hints || computerTurn(g))) {
+    lead = g.player ? -best : best;
+    decided = result.proven || Math.abs(best) === 1;
+  }
+  const visible = hints || finished;
+  const reach = lead === null ? 0 : Math.sign(lead) * Math.sqrt(Math.abs(lead)) * (decided ? .5 : .47);
+  $("bar").classList.toggle("hidden", !visible);
+  $("fill").style.height = (50 + 100 * reach) + "%";
+  $("amount").className = "amount" + (reach < 0 ? " top" : "");
+  $("amount").textContent = lead === null ? "…" : !decided ? Math.abs(lead).toFixed(2) : lead === 0 ? "½-½" : lead > 0 ? "1-0" : "0-1";
+  $("value").textContent = !visible ? "" : lead === null ? "…" : signed(lead);
+  $("value").className = lead > .004 ? "xt" : lead < -.004 ? "ot" : "";
+  $("note").textContent = finished ? "" : !visible ? "" : decided ? "proven" : result ? `depth ${result.depth}` : "";
+
+  $("undo").disabled = !moves.length;
+  $("redo").disabled = !undone.length;
+  $("hints").classList.toggle("on", hints);
+  $("hints").setAttribute("aria-pressed", hints);
+  $("list").textContent = moves.map((m, i) => (i % 2 ? "" : `${i / 2 + 1}. `) + `${(m / 9 | 0) + 1}\u2011${m % 9 + 1}`).join(" ");     // a hyphen that does not wrap
+}
+
+// Take back to your own turn; with no computer, one move.
+function step(from, to) {
+  do { if (!from.length) break; to.push(from.pop()); }
+  while ((rival === 0 || rival === 1) && replay(moves).player === rival);
+  if (rival === 2) { rival = -1; $("rival").value = "-1"; }
+  refresh();
+}
+$("undo").onclick = () => step(moves, undone);
+$("redo").onclick = () => step(undone, moves);
+$("new").onclick = () => { moves = []; undone = []; refresh(); };
+$("hints").onclick = () => { hints = !hints; refresh(); };
+$("rival").onchange = e => { rival = +e.target.value; refresh(); };
+$("level").onchange = e => { level = +e.target.value; refresh(); };
+
+const kept = () => ({ moves, undone, hints, rival, level });
+function save() { try { localStorage.setItem("uttt", JSON.stringify(kept())); } catch (error) {} }
+function begin(data) {
+  if (data && Array.isArray(data.moves)) ({ moves, undone = [], hints = true, rival = 1, level = 2 } = data);
+  $("rival").value = rival;
+  $("level").value = level;
+  startWorker();
+  refresh();
+}
+let stored = null;
+try { stored = JSON.parse(localStorage.getItem("uttt")); } catch (error) {}
+window.claude?.hot?.snapshot?.(kept);
+if (window.claude?.hot?.ready) window.claude.hot.ready(data => begin(data?.moves ? data : stored));
+else begin(window.claude?.hot?.data?.moves ? window.claude.hot.data : stored);
+</script>
+</body>
+</html>

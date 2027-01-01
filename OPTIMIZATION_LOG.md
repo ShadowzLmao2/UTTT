@@ -631,3 +631,9 @@ move-ordering numbers with history on.
 The win/draw/loss odds bar and its B setting are gone. A vertical bar sits left of the
 board (X light, O dark, number at the leader's end); the panel shows the signed number.
 The learned AI style and learn.py are unchanged.
+
+## 2026-12-31: browser version
+
+web/page.html + run/build_web.py -> docs/index.html (uttt.c as WebAssembly, runs in a
+worker). AHEAD can now be set when building (smaller lookahead table for phones).
+Its exact values matched the Python solver on 1,820 moves from 250 positions.

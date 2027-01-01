@@ -831,7 +831,9 @@ EXPORT int uttt_candidates(const int *parents, const int *sizes, int count, int 
 
 #define AHEAD_WIN 1000000
 #define AHEAD_NEAR (AHEAD_WIN - 1000)
+#ifndef AHEAD                   // lookahead table entries (32 bytes each)
 #define AHEAD (1 << 22)
+#endif
 // Key in a, b, c (c = 0: empty). packed from low: low, high (21 bits), move + 1 (7), tag (15).
 typedef struct { u64 a, b, c, packed; } Ahead;
 static Ahead *ahead;
