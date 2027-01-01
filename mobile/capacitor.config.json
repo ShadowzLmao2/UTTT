@@ -1,0 +1,6 @@
+{
+  "appId": "io.github.shadowzlmao2.uttt",
+  "appName": "Ultimate TTT",
+  "webDir": "www",
+  "server": { "androidScheme": "http", "cleartext": true }
+}

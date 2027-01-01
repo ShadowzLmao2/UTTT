@@ -643,3 +643,9 @@ Its exact values matched the Python solver on 1,820 moves from 250 positions.
 The phone opens the web page from the PC and sends each position; the PC solves it on all
 cores (exact up to --limit open, else a deeper estimate) and drops it when a new one
 arrives (0.2 s here, from solves still running at 8 s).
+
+## 2027-01-01: mobile app preparations
+
+Installable, offline web version (docs/manifest.webmanifest, sw.js, icons), Capacitor 8
+project in mobile/, a computer-address box for the app, steps in MOBILE.md. No app has
+been built yet.

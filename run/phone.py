@@ -158,8 +158,17 @@ def make_handler(key: str) -> type:
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")   # the app; the key still guards
             self.end_headers()
             self.wfile.write(body)
+
+        def do_OPTIONS(self) -> None:       # some browsers ask before sending from the app
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "POST")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.end_headers()
 
         def do_GET(self) -> None:
             if self.path.split("?")[0] != "/":      # the page is the only file served

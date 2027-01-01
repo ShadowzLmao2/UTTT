@@ -1,0 +1,45 @@
+# Mobile app
+
+There are two ways to get the game onto a phone as an app.
+
+## 1. Install the web version (works now)
+
+Put `docs` online with GitHub Pages (see the README), open the address on the phone, then use
+**Add to Home Screen** (iPhone: in Safari's share menu) or **Install app** (Android Chrome).
+It has its own icon, opens full screen and works offline.
+
+## 2. A real Android or iOS app (prepared, not built yet)
+
+`mobile/` wraps the same page with [Capacitor](https://capacitorjs.com) 8. It needs Node 22 or
+newer, plus Android Studio (2025.2.1 or newer) for Android, or a Mac with Xcode 26 or newer for iOS.
+
+```sh
+cd mobile
+npm install
+npx cap add android      # once; on a Mac also: npx cap add ios
+npm run android          # copies the page in and opens Android Studio (or: npm run ios)
+```
+
+After changing the page or the solver: `python run/build_web.py`, then `npm run sync` in `mobile`.
+
+### Your computer's solver in the app
+
+Run `python phone.py` on the computer and paste the address it prints into the app's
+**Computer** box under the buttons.
+
+For iOS, after `npx cap add ios`, add to `ios/App/App/Info.plist`:
+
+```xml
+<key>NSAppTransportSecurity</key>
+<dict><key>NSAllowsLocalNetworking</key><true/></dict>
+<key>NSLocalNetworkUsageDescription</key>
+<string>Connects to the solver on your computer.</string>
+```
+
+## Still to do
+
+- Build and try it on a real phone (neither app has been built yet).
+- Check the computer link on Android and iOS.
+- App icon and splash screen: `npx @capacitor/assets generate` from `mobile/resources/icon.png`.
+- Choose the final app ID in `mobile/capacitor.config.json` before the first store upload.
+- For stores: a developer account (Google Play or Apple), screenshots and a privacy note.

@@ -9,6 +9,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#1e2028">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <style>
 :root { --paper:#1e2028; --ink:#e8e6e1; --faint:#545866; --face:#2b2e38; --x:#ef4b4b; --o:#54b8b8; --lit:#2e463e; }
 @media (prefers-color-scheme: light) { :root { --paper:#fefdfb; --ink:#373a48; --faint:#c8c2ba; --face:#f1eeea; --x:#cd2828; --o:#2f8080; --lit:#deeee2; } }
@@ -50,6 +52,7 @@ button.ui, select { min-height:44px; border:1px solid var(--faint); border-radiu
 button.ui:disabled { opacity:.4; }
 button.on { border:2px solid var(--ink); }
 #pc { font-size:13px; margin:0 0 6px 42px; min-height:17px; }
+#computer { width:100%; min-height:40px; margin-bottom:6px; border:1px solid var(--faint); border-radius:8px; background:var(--face); color:var(--ink); font:13px Verdana, system-ui, sans-serif; padding:0 8px; }
 #list { font-size:13px; margin-top:6px; word-spacing:4px; overflow-wrap:anywhere; }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
@@ -82,6 +85,7 @@ button.on { border:2px solid var(--ink); }
     <option value="2" selected>Hard</option>
   </select>
 </div>
+<input id="computer" type="url" hidden placeholder="Computer: paste the address from phone.py" aria-label="Computer address from phone.py">
 <div id="list"></div>
 </main>
 
@@ -196,16 +200,26 @@ const mark = (p, extra = "") => p === 0
 let moves = [], undone = [], hints = true, rival = 1, level = 2;
 let result = null;              // newest analysis of the position shown
 let worker = null, busy = false, asked = 0, waiting = 0, failure = "";
-// Opened from run/phone.py on a computer: that computer solves each position too.
-const KEY = new URLSearchParams(location.search).get("k");
-const linked = !!KEY && location.protocol === "http:";
+// Linked to run/phone.py on a computer, that computer solves each position too: either the page
+// was opened from it, or (in the app) its address was pasted in.
+const APP = !!window.Capacitor;
+let KEY = null, server = "", linked = false;
+function link(address) {
+  KEY = null; server = ""; linked = false;
+  try {
+    const url = new URL(address);
+    KEY = url.searchParams.get("k");
+    linked = !!KEY && url.protocol === "http:";
+    server = url.origin;
+  } catch (error) {}
+}
 let pc = null;                  // the computer's newest answer for the position shown
 
 async function askPC(id) {
   if (id !== asked) return;
   let again = 500;
   try {
-    const answer = await fetch("pc", { method: "POST", body: JSON.stringify({ key: KEY, moves }) });
+    const answer = await fetch(server + "/pc", { method: "POST", body: JSON.stringify({ key: KEY, moves }) });
     if (!answer.ok) throw new Error(answer.status);
     const data = await answer.json();
     if (id !== asked) return;
@@ -413,6 +427,22 @@ function begin(data) {
 }
 let stored = null;
 try { stored = JSON.parse(localStorage.getItem("uttt")); } catch (error) {}
+if (APP) {
+  $("computer").hidden = false;
+  try { $("computer").value = localStorage.getItem("uttt-computer") || ""; } catch (error) {}
+  link($("computer").value);
+  $("computer").onchange = e => {
+    link(e.target.value.trim());
+    try { localStorage.setItem("uttt-computer", e.target.value.trim()); } catch (error) {}
+    refresh();
+  };
+} else {
+  link(location.href);
+  // Installable and usable offline when served from a website.
+  if (!linked && (location.protocol === "https:" || location.hostname === "localhost")) {
+    try { navigator.serviceWorker?.register("sw.js").catch(() => {}); } catch (error) {}
+  }
+}
 window.claude?.hot?.snapshot?.(kept);
 if (window.claude?.hot?.ready) window.claude.hot.ready(data => begin(data?.moves ? data : stored));
 else begin(window.claude?.hot?.data?.moves ? window.claude.hot.data : stored);

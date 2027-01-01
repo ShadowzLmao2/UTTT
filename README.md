@@ -6,6 +6,8 @@ The goal is to create opening theory and include the already solved endgame code
 
 ## Play in a browser or on a phone
 
+See [MOBILE.md](MOBILE.md) for installing it as an app.
+
 `docs/index.html` is the game as one web page, with the C solver compiled to WebAssembly. Open the file in a browser, or put it online with GitHub Pages: in the repository's **Settings → Pages**, choose **Deploy from a branch**, branch `main`, folder `/docs`. The address is then `https://shadowzlmao2.github.io/UTTT/`.
 
 It has both players or the computer on either side, three strengths, hints on each move, the eval bar, undo and redo. It does not have the desktop GUI's saved results, position loading or learned AI. It solves exactly once 32 or fewer squares are open on Hard.

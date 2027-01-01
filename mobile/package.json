@@ -1,0 +1,20 @@
+{
+  "name": "uttt-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Android and iOS wrapper around docs/index.html",
+  "scripts": {
+    "web": "node copy-web.js",
+    "sync": "node copy-web.js && cap sync",
+    "android": "node copy-web.js && cap sync android && cap open android",
+    "ios": "node copy-web.js && cap sync ios && cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.0.0",
+    "@capacitor/core": "^8.0.0",
+    "@capacitor/ios": "^8.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.0.0"
+  }
+}
