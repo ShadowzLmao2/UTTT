@@ -332,18 +332,86 @@ function heatText() {
   return ["", "Phone is warm", "Phone is hot", "Phone is very hot"][heat] + degrees + ": thinking less.";
 }
 
-// ---- Online play: two browsers talk to each other (PeerJS). No eval and no searching. ----
-const PEERJS = "https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js";
-const ROOM = "uttt-shadowz-", LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+// ---- Online play for two people, over a free public MQTT relay. No eval and no searching. ----
+// core/online.py (the PC version) speaks the same protocol, so the two can play each other.
+const BROKER = "wss://broker.emqx.io:8084/mqtt";
+const ROOM = "uttt-shadowz/", LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const online = () => rival === 3;
 const twoPeople = () => rival === -1 || rival === 3;
 const net = { role: null, code: "", token: "", guest: "", game: 1, hostX: true };    // remembered
-let peer = null, conn = null, life = 0, retry = 0, heard = 0, trouble = "", mine = false, theirs = false;
+let relay = null, conn = false, life = 0, retry = 0, heard = 0, trouble = "", mine = false, theirs = false;
 const side = () => (net.role === "host") === net.hostX ? 0 : 1;
 const randomCode = length => Array.from(crypto.getRandomValues(new Uint8Array(length)), n => LETTERS[n % LETTERS.length]).join("");
 const remember = () => { try { localStorage.setItem("uttt-online", JSON.stringify(net)); } catch (error) {} };
-const send = message => { if (conn?.open) conn.send(message); };
+// The host listens on ROOM/code/host and the guest on ROOM/code/guest.
+function send(message, to = net.guest) {
+  if (!relay?.ready) return;
+  const [other, signed] = net.role === "host" ? ["guest", { ...message, to }] : ["host", { ...message, token: net.token }];
+  relay.publish(`${ROOM}${net.code}/${other}`, JSON.stringify(signed));
+}
 const sendState = () => send({ t: "state", moves, hostX: net.hostX, game: net.game });
+
+// MQTT 3.1.1 over a WebSocket, only as much as is needed: one subscription, no delivery receipts.
+function openRelay(topic, on) {
+  const utf = new TextEncoder(), text = new TextDecoder();
+  const field = string => { const data = utf.encode(string); return [data.length >> 8, data.length & 255, ...data]; };
+  const socket = new WebSocket(BROKER, "mqtt");
+  socket.binaryType = "arraybuffer";
+  let buffer = [], pinger = 0, closed = false, arrived = Date.now();
+  const packet = (first, body) => {
+    const head = [first];
+    let size = body.length;
+    do { head.push(size % 128 | (size > 127 ? 128 : 0)); size = Math.floor(size / 128); } while (size);
+    if (socket.readyState === 1) socket.send(new Uint8Array([...head, ...body]));
+  };
+  const lost = () => { if (!closed) { relay.close(); on.down(); } };
+  const handle = (first, body) => {
+    if (first >> 4 === 2) {           // connected: ask for our topic
+      if (body[1]) return lost();
+      packet(0x82, [0, 1, ...field(topic), 0]);
+    } else if (first >> 4 === 9) {    // subscribed
+      if (body[2] === 128) return lost();
+      relay.ready = true;
+      on.ready();
+    } else if (first >> 4 === 3) {    // a message
+      const at = 2 + (body[0] << 8 | body[1]) + (first & 6 ? 2 : 0);
+      let data;
+      try { data = JSON.parse(text.decode(new Uint8Array(body.slice(at)))); } catch (error) { return; }
+      if (data && typeof data === "object") on.message(data);
+    }
+  };
+  socket.onopen = () => {
+    packet(0x10, [...field("MQTT"), 4, 2, 0, 60, ...field("uttt-" + randomCode(12))]);
+    pinger = setInterval(() => { packet(0xC0, []); if (Date.now() - arrived > 50000) lost(); }, 20000);
+  };
+  socket.onmessage = event => {
+    arrived = Date.now();
+    for (const byte of new Uint8Array(event.data)) buffer.push(byte);
+    while (!closed) {                 // take whole packets off the front
+      let size = 0, shift = 0, at = 1, more = true;
+      while (more && at < buffer.length && at < 5) { size += (buffer[at] & 127) << shift; more = buffer[at++] > 127; shift += 7; }
+      if (size > 65536 || (more && at >= 5)) return lost();
+      if (more || buffer.length < at + size) return;
+      const first = buffer[0], body = buffer.slice(at, at + size);
+      buffer = buffer.slice(at + size);
+      handle(first, body);
+    }
+  };
+  socket.onclose = socket.onerror = lost;
+  const relay = {
+    ready: false,
+    publish: (to, message) => packet(0x30, [...field(to), ...utf.encode(message)]),
+    close() {
+      if (closed) return;
+      closed = true;
+      relay.ready = false;
+      clearInterval(pinger);
+      packet(0xE0, []);
+      socket.close();
+    },
+  };
+  return relay;
+}
 
 function validMoves(list) {
   let g = newGame();
@@ -353,23 +421,15 @@ function validMoves(list) {
     return true;
   });
 }
-function loadPeer() {
-  if (window.Peer) return Promise.resolve();
-  return new Promise((done, fail) => {
-    const script = document.createElement("script");
-    script.src = PEERJS;
-    script.onload = done;
-    script.onerror = () => { script.remove(); fail(new Error("offline")); };
-    document.head.append(script);
-  });
-}
 function hangUp() {
   life++;
   clearTimeout(retry);
-  peer?.destroy();
-  peer = conn = null;
+  relay?.close();
+  relay = null;
+  conn = false;
 }
 function leave() {
+  if (net.role === "guest" || net.guest) send({ t: "bye" });
   hangUp();
   Object.assign(net, { role: null, code: "", token: "", guest: "", game: 1, hostX: true });
   trouble = "";
@@ -382,66 +442,59 @@ function again(ms, why) {
   retry = setTimeout(connect, ms);
   draw();
 }
-// Open our end of the room; the guest then calls the host.
-async function connect() {
+// Connect to the relay and listen on our topic.
+function connect() {
   hangUp();
   if (!online() || !net.role) return;
   const now = life, current = () => now === life;
+  const down = () => { if (current()) { conn = false; again(3000, "Cannot reach the online service. Trying again."); } };
+  try {
+    relay = openRelay(`${ROOM}${net.code}/${net.role}`, {
+      ready: () => { if (current()) { trouble = ""; beat(); draw(); } },
+      message: data => { if (current()) receive(data); },
+      down,
+    });
+  } catch (error) { return down(); }
   draw();
-  try { await loadPeer(); } catch (error) { if (current()) again(5000, "Cannot reach the online service. Check the connection."); return; }
-  if (!current()) return;
-  peer = net.role === "host" ? new Peer(ROOM + net.code) : new Peer();
-  peer.on("open", () => {
-    if (!current()) return;
-    trouble = "";
-    if (net.role === "guest") {
-      const call = peer.connect(ROOM + net.code, { reliable: true });
-      listen(call, current);
-      call.on("open", () => { if (current()) { conn = call; heard = Date.now(); send({ t: "hello", token: net.token }); draw(); } });
-      retry = setTimeout(() => { if (current() && !conn) again(1000, "No answer yet. Trying again."); }, 15000);
-    }
-    draw();
-  });
-  peer.on("connection", call => { if (current() && net.role === "host") listen(call, current); else call.close(); });
-  peer.on("disconnected", () => { if (current() && !peer.destroyed) peer.reconnect(); });
-  peer.on("error", error => {
-    if (!current()) return;
-    if (error.type === "peer-unavailable") again(3000, "No game with that code yet. The other player must have it open.");
-    else if (!conn) again(4000, "Connection problem. Trying again.");
-  });
 }
-function listen(call, current) {
-  call.on("data", data => { if (current()) receive(call, data); });
-  call.on("close", () => { if (current()) dropped(call); });
-}
-function dropped(call) {
-  if (call !== conn) return;
-  conn = null;
-  if (net.role === "guest") again(2000, "Lost the other player. Reconnecting.");
-  else draw();
-}
-function receive(call, data) {
-  if (!data || typeof data !== "object") return;
-  if (data.t === "hello" && net.role === "host") {
+function receive(data) {
+  if (net.role === "host") {
+    if (typeof data.token !== "string" || !data.token) return;
     // The first to join owns the other seat, so a reload or a locked phone can come back.
-    if (typeof data.token !== "string" || (net.guest && net.guest !== data.token)) {
-      call.send({ t: "full" });
-      setTimeout(() => call.close(), 500);
-      return;
+    if (data.t === "hello") {
+      if (net.guest && net.guest !== data.token) return send({ t: "full" }, data.token);
+      net.guest = data.token;
+    } else if (data.token !== net.guest) return;
+    if (data.t === "bye") {
+      net.guest = "";
+      conn = theirs = false;
+      trouble = "The other player left. Waiting for someone to join.";
+      remember();
+      return draw();
     }
-    net.guest = data.token;
-    const old = conn;
-    conn = call;
-    if (old && old !== call) old.close();
-    heard = Date.now();
+  } else {
+    if (data.to !== net.token) return;
+    if (data.t === "full" || data.t === "bye") {
+      const why = data.t === "full" ? "That game already has two players." : "The host left the game.";
+      net.role = null;        // nobody to say goodbye to
+      leave();
+      trouble = why;
+      return draw();
+    }
+  }
+  const back = !conn;
+  conn = true;
+  heard = Date.now();
+  trouble = "";
+  if (data.t === "hello" && net.role === "host") {
     remember();
     sendState();
     return draw();
   }
-  if (call !== conn) return;
-  heard = Date.now();
-  if (data.t === "full") { leave(); trouble = "That game already has two players."; draw(); }
-  else if (data.t === "state" && net.role === "guest" && validMoves(data.moves)) {
+  if (data.t === "ping" && net.role === "host") {
+    if (back || data.game !== net.game || data.n !== moves.length) sendState();
+    if (back) draw();
+  } else if (data.t === "state" && net.role === "guest" && validMoves(data.moves)) {
     if (data.game !== net.game) mine = theirs = false;
     net.game = data.game | 0;
     net.hostX = !!data.hostX;
@@ -463,6 +516,7 @@ function receive(call, data) {
     else send({ t: "sync" });
   } else if (data.t === "sync" && net.role === "host") sendState();
   else if (data.t === "rematch" && data.game === net.game) { theirs = true; rematch(); }
+  else if (back) draw();
 }
 // Once both ask, the host starts a new game with the sides swapped.
 function rematch() {
@@ -476,12 +530,19 @@ function rematch() {
     refresh();
   } else draw();
 }
-// A sleeping phone often closes nothing: notice silence instead.
-setInterval(() => {
-  if (!conn || !online() || document.hidden) return;
-  send({ t: "ping" });
-  if (Date.now() - heard > 12000) { const quiet = conn; dropped(quiet); quiet.close(); }
-}, 3000);
+// Every few seconds, say we are still here. Silence means the other player is gone:
+// a sleeping phone often says no goodbye.
+function beat() {
+  if (!relay?.ready || !online() || document.hidden) return;
+  if (conn && Date.now() - heard > 12000) {
+    conn = false;
+    trouble = "Lost the other player. Waiting for them to return.";
+    draw();
+  }
+  if (net.role === "host") { if (net.guest) send({ t: "ping" }); }
+  else send(conn ? { t: "ping", game: net.game, n: moves.length } : { t: "hello" });
+}
+setInterval(beat, 3000);
 
 function host() {
   leave();
@@ -507,7 +568,7 @@ function drawOnline(finished) {
   $("online").hidden = !online();
   if (!online()) return;
   $("lobby").hidden = !!net.role;
-  $("room").hidden = !net.role;
+  $("room").hidden = !net.role && !trouble;
   let text = trouble;
   if (net.role && conn) text = `You are ${"XO"[side()]}.` + (finished && mine ? " Waiting for them to accept the rematch."
     : finished && theirs ? " They want a rematch." : " Connected.");
@@ -720,7 +781,7 @@ function begin(data) {
 // No reason to heat the phone for a screen nobody sees.
 document.addEventListener("visibilitychange", () => {
   if (!worker) return;
-  if (!document.hidden) { heard = Date.now(); if (online() && net.role && !conn) connect(); return refresh(); }
+  if (!document.hidden) { heard = Date.now(); if (online() && net.role && !relay?.ready) connect(); return refresh(); }
   clearTimeout(waiting);
   asked++;
   if (busy) { worker.terminate(); startWorker(); }

@@ -29,10 +29,11 @@ os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame
 import solver
 import learn
+import online
 from solver import DEFAULT_CORES
 from solve_position import from_moves
 from config import auto_draw as AUTO_DRAW, stop_at_win as STOP_AT_WIN, save_evaluations as SAVE_EVALUATIONS, github_evaluations as REPOSITORY
-from config import ai_openings as OPENINGS
+from config import ai_openings as OPENINGS, main_menu as MAIN_MENU
 from game import Game, WINS
 from rate_moves import SOLVE_SECONDS
 from solver import MAX_EMPTIES, encode, playable_empties, position_key, reaches
@@ -226,6 +227,7 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
     global PAPER, INK, FAINT, SCALE, CELL, GAP, BOARD, LEFT, TOP
     PAPER, INK, FAINT = THEMES[dark]
     colors: Palette = COLORS[blind, dark]
+    hints = hints and not people
     results: Results = view_results(game)
     moves: list[Move] = view_moves(game)
     value: int | None = position_value(game)
@@ -294,6 +296,13 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
         if len(moves) < len(legal_moves(game)):
             where = "a highlighted square"
         text, color = f"{'XO'[game.player]} to play {'on' if where.endswith('square') else 'in'} {where}", colors[game.player]
+    if net_game is not None and not game.over:
+        if not net_game.connected:
+            text, color = "Online Game", INK
+        elif game.player == net_game.side:
+            text = f"Your turn: {'XO'[game.player]}"
+        else:
+            text = f"Waiting for {'XO'[game.player]}"
     if value is not None and not game.over:  # perfect-play result
         text += {1: " (winning)", 0: " (draw)", -1: " (losing)"}[value]
     middle: int = LEFT + (BOARD * 3 + GAP * 2) // 2  # centre of the big board
@@ -303,9 +312,19 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
     page_spots.clear()
     list_areas.clear()
     history_spots.clear()
-    draw_eval_bar(screen, game, colors, hints)
-    draw_panel(screen, game, colors, hints)
-    if compact:     # one list, picked by tabs
+    if people:
+        draw_people_panel(screen, game, colors)
+    else:
+        draw_eval_bar(screen, game, colors, hints)
+        draw_panel(screen, game, colors, hints)
+    if people:      # only the moves played
+        top: int = side_top() + px(210 if compact else 232)
+        if compact:
+            screen.blit(get_font(px(26)).render("Moves", True, INK), (panel_left(), top))
+            top += px(36)
+        draw_history(screen, game, colors, False,
+                     pygame.Rect(panel_left(), top, px(214), max(1, height - px(8) - top)))
+    elif compact:     # one list, picked by tabs
         for i, (tab, title) in enumerate((("moves", "Moves"), ("history", "History"))):
             spot: pygame.Rect = pygame.Rect(panel_left() + i * px(109), side_top() + px(210), px(105), px(28))
             draw_button(screen, spot, title, selected=list_tab == tab)
@@ -428,13 +447,19 @@ def turn_button() -> pygame.Rect:
     return panel_button(1, 1)
 
 
+people: bool = False    # two people are playing: no evaluation, no searching
+net_game: "online.Online | None" = None     # the online game, if one is on
+
+
 def view_moves(game: Game) -> list[Move]:
     # One per mirrored set, or all (T).
-    return unique_moves(game) if top_left else legal_moves(game)
+    return unique_moves(game) if top_left and not people else legal_moves(game)
 
 
 def view_results(game: Game) -> Results:
     # Copy unique moves' results to their mirrors.
+    if people:      # even ones solved before stay hidden
+        return {}
     results: Results = stored(game)
     if top_left:
         return results
@@ -782,6 +807,7 @@ def draw_history(screen: pygame.Surface, game: Game, colors: Palette, hints: boo
 settings_open: bool = False     # settings (Esc)
 QUIT_BUTTON: int = -1           # Quit button's key
 AI_HERE_BUTTON: int = -2        # "AI Plays X" key
+COPY_BUTTON: int = -3           # "Copy Code" key
 settings_box: pygame.Rect = pygame.Rect(0, 0, 0, 0)     # settings screen area
 # buttons: area, key, modifiers
 button_spots: list[tuple[pygame.Rect, int, int]] = []
@@ -944,7 +970,7 @@ def draw_buttons(screen: pygame.Surface, game: Game) -> None:
     button_spots.clear()
     buttons: tuple[tuple[int, int, str, int, int, bool], ...] = (     # row, col, text, key, mods, usable
         (0, 0, "New Game (R)", pygame.K_r, 0, True),
-        (1, 0, "Auto (Space)", pygame.K_SPACE, 0, not game.over),
+        (1, 0, "Auto (Space)", pygame.K_SPACE, 0, not game.over and not people),
         (1, 1, "Rotate (O)", pygame.K_o, 0, can_turn(game)),
         (2, 0, "Load (L)", pygame.K_l, 0, True),
         (2, 1, "", pygame.K_ESCAPE, 0, True))       # settings: drawn below
@@ -972,12 +998,125 @@ def draw_buttons(screen: pygame.Surface, game: Game) -> None:
     screen.blit(name, name.get_rect(midleft=(start + px(24), spot.centery - px(1))))
 
 
+def wrapped(text: str, font: pygame.font.Font, width: int) -> list[str]:
+    lines: list[str] = [""]
+    for word in text.split():
+        longer: str = f"{lines[-1]} {word}".strip()
+        if lines[-1] and font.size(longer)[0] > width:
+            lines.append(word)
+        else:
+            lines[-1] = longer
+    return lines
+
+
+def draw_people_panel(screen: pygame.Surface, game: Game, colors: Palette) -> None:
+    # In place of the evaluation while two people play.
+    x: int = panel_left()
+    top: int = side_top()
+    name: str = "Two Players" if net_game is None else "Online"
+    screen.blit(get_font(px(30)).render(name, True, INK), (x, top))
+    text: str = net_game.status() if net_game is not None else \
+        "No evaluation or solving while two people play."
+    if game.over:
+        winner: int | None = game.winner
+        text = ("Draw. " if winner is None else f"{'XO'[winner]} wins. ") + (text if net_game is not None else "")
+    font: pygame.font.Font = get_font(px(19))
+    for i, line in enumerate(wrapped(text, font, px(214))[:3 if compact else 4]):
+        screen.blit(font.render(line, True, INK), (x, top + px(28 + i * 18)))
+    if net_game is None:
+        draw_buttons(screen, game)
+        return
+    button_spots.clear()
+    waiting: bool = net_game.role == "host" and not net_game.connected
+    buttons: tuple[tuple[int, int, str, int, bool], ...] = (
+        (0, 0, "Rematch (R)", pygame.K_r, game.over and net_game.connected),
+        (0, 1, "Copy Code", COPY_BUTTON, waiting),
+        (1, 0, "Menu (N)", pygame.K_n, True),
+        (1, 1, "Settings", pygame.K_ESCAPE, True))
+    for row, column, label, key, usable in buttons:
+        spot: pygame.Rect = panel_button(row, column)
+        draw_button(screen, spot, label, enabled=usable)
+        if usable:
+            button_spots.append((spot, key, 0))
+
+
+# ---- Main menu ----
+
+menu_spots: list[tuple[pygame.Rect, str]] = []
+
+
+def menu_items(page: str, resume: bool) -> list[tuple[str, str]]:
+    # (choice, button text)
+    if page == "online":
+        return [("host", "Create a Game"), ("join", "Join With Code"), ("back", "Back")]
+    items: list[tuple[str, str]] = [("resume", "Continue")] if resume else []
+    return items + [("x", "Play as X"), ("o", "Play as O"), ("two", "Two Players"), ("online", "Play Online"),
+                    ("analysis", "Analysis Board"), ("watch", "Computer vs Computer"), ("quit", "Quit")]
+
+
+def draw_menu(screen: pygame.Surface, page: str, resume: bool, picked: int, code: str, note: str,
+              blind: bool, dark: bool) -> None:
+    global PAPER, INK, FAINT
+    PAPER, INK, FAINT = THEMES[dark]
+    colors: Palette = COLORS[blind, dark]
+    width: int
+    height: int
+    width, height = screen.get_size()
+    fit(width, height)
+    screen.fill(PAPER)
+    menu_spots.clear()
+    button_spots.clear()
+    items: list[tuple[str, str]] = menu_items(page, resume)
+    extra: int = px(120) if page == "online" else 0
+    top: int = max(px(8), (height - px(80 + 48 * len(items)) - extra) // 2)
+
+    def line(text: str, size: int, y: int, color: Color) -> None:
+        label: pygame.Surface = get_font(px(size)).render(text, True, color)
+        screen.blit(label, label.get_rect(midtop=(width // 2, y)))
+
+    line("Ultimate Tic-Tac-Toe" if page == "main" else "Play Online", 46, top, colors[0])
+    y: int = top + px(80)
+    if page == "online":
+        line("Type or paste a friend's code to join them:", 22, y, INK)
+        box: pygame.Rect = pygame.Rect(width // 2 - px(150), y + px(30), px(300), px(44))
+        pygame.draw.rect(screen, FAINT, box, px(2), border_radius=px(7))
+        text: pygame.Surface = get_font(px(36)).render(code + "_" * (len(code) < 6), True, INK)
+        screen.blit(text, text.get_rect(center=box.center))
+        if note:
+            line(note, 20, y + px(84), WARN)
+        y += extra
+    for i, (choice, name) in enumerate(items):
+        spot: pygame.Rect = pygame.Rect(width // 2 - px(150), y + i * px(48), px(300), px(40))
+        draw_button(screen, spot, name, selected=i == picked)
+        menu_spots.append((spot, choice))
+    if page == "online":
+        bottom: int = y + len(items) * px(48) + px(8)
+        line("Works against the web version too.", 19, bottom, INK)
+        line("Moves go through a free public relay, so they are not private.", 19, bottom + px(20), INK)
+
+
+def copy_text(text: str) -> None:
+    import tkinter
+    try:
+        window = tkinter.Tk()
+        window.withdraw()
+        try:
+            window.clipboard_clear()
+            window.clipboard_append(text)
+            window.update()     # keeps it after the window goes
+        finally:
+            window.destroy()
+    except tkinter.TclError:
+        print(f"Game code: {text}", flush=True)
+
+
 def draw_settings(screen: pygame.Surface, game: Game, blind: bool, dark: bool, hints: bool) -> None:
     # Settings screen; keys work when closed too.
     global settings_box
     button_spots.clear()
     size: int = BOARD * 3 + GAP * 2
-    box: pygame.Rect = pygame.Rect(0, 0, px(440), px(610))
+    tall: int = 638 - (168 if people else 0) - (56 if net_game is not None else 0)
+    box: pygame.Rect = pygame.Rect(0, 0, px(440), px(tall))
     box.center = (LEFT + size // 2, TOP + size // 2)
     box.clamp_ip(screen.get_rect())
     settings_box = box
@@ -1021,21 +1160,24 @@ def draw_settings(screen: pygame.Surface, game: Game, blind: bool, dark: bool, h
     def switch(name: str, shortcut: str, key: int, on: bool) -> None:
         row(name, shortcut, key, "On" if on else "Off", on)
 
-    heading("AI")
-    row("AI Style", "S", pygame.K_s, "Learned" if ai_learned else "Search", ai_learned)
-    row("AI Plays", "I", pygame.K_i, "Off" if ai_side is None else ("X", "O", "Both")[ai_side],
-        ai_side is not None)
-    label("Depth", "- +")
-    add("-", pygame.K_MINUS, pygame.Rect(box.right - px(134), y, px(32), px(25)))
-    add("+", pygame.K_EQUALS, pygame.Rect(box.right - px(56), y, px(32), px(25)))
-    depth: pygame.Surface = get_font(px(22)).render(str(ai_depth), True, INK)
-    screen.blit(depth, depth.get_rect(center=(box.right - px(79), y + px(12))))
-    y += px(28)
+    if not people:
+        heading("AI")
+        row("AI Style", "S", pygame.K_s, "Learned" if ai_learned else "Search", ai_learned)
+        row("AI Plays", "I", pygame.K_i, "Off" if ai_side is None else ("X", "O", "Both")[ai_side],
+            ai_side is not None)
+        label("Depth", "- +")
+        add("-", pygame.K_MINUS, pygame.Rect(box.right - px(134), y, px(32), px(25)))
+        add("+", pygame.K_EQUALS, pygame.Rect(box.right - px(56), y, px(32), px(25)))
+        depth: pygame.Surface = get_font(px(22)).render(str(ai_depth), True, INK)
+        screen.blit(depth, depth.get_rect(center=(box.right - px(79), y + px(12))))
+        y += px(28)
 
-    heading("Game")
-    switch("Auto Draw", "A", pygame.K_a, game.auto_draw)
-    switch("Hints", "H", pygame.K_h, hints)
-    switch("Top Left Only", "T", pygame.K_t, top_left)
+    if net_game is None:    # both sides of an online game use the same rules
+        heading("Game")
+        switch("Auto Draw", "A", pygame.K_a, game.auto_draw)
+    if not people:
+        switch("Hints", "H", pygame.K_h, hints)
+        switch("Top Left Only", "T", pygame.K_t, top_left)
 
     heading("Display")
     switch("Dark Mode", "D", pygame.K_d, dark)
@@ -1050,6 +1192,7 @@ def draw_settings(screen: pygame.Surface, game: Game, blind: bool, dark: bool, h
     pygame.draw.line(screen, FAINT, (left, y + px(2)), (box.right - px(24), y + px(2)), px(1))
     y += px(8)
     row("Close Settings", "Esc", pygame.K_ESCAPE, "Back")
+    row("Main Menu", "N", pygame.K_n, "Open")
     row("Close Program", "", QUIT_BUTTON, "Quit")
     help_text: pygame.Surface = get_font(px(19)).render(
         "Use Arrow Keys and Enter to Navigate", True, INK)
@@ -1412,8 +1555,9 @@ def report(solving: bool, fraction: float) -> None:
 def computer_move(game: Game, depth: int, learned: bool = False) -> Move:
     # Runs in the opponent's process.
     from rate_moves import SOLVE_EMPTIES, choose_move
-    if learned and solver.playable_empties(game) > SOLVE_EMPTIES and net():     # later: exact
-        return learn.choose(net(), game)
+    trained: "learn.Net | None" = net() if learned else None
+    if trained is not None and solver.playable_empties(game) > SOLVE_EMPTIES:       # later: exact
+        return learn.choose(trained, game)
     return choose_move(game, depth, report)
 
 
@@ -1468,14 +1612,14 @@ class Opponent:
     def __init__(self) -> None:
         self.progress = multiprocessing.Array("d", 2, lock=False)
         self.pool: Pool = self.new_pool()
-        self.key: tuple[PositionKey, int, int] | None = None    # what it was asked about
+        self.key: tuple[PositionKey, int, int, bool] | None = None    # what it was asked about
         self.job: AsyncResult | None = None
         self.asked: float = 0.0     # when requested
 
     def update(self, game: Game, side: int | None, depth: int, learned: bool = False) -> Move | None:
         # The decided move, on its turn.
         wanted: bool = ai_turn(game, side)
-        key: tuple[PositionKey, int, int] | None = ((position_key(game), len(game.history), depth, learned)
+        key: tuple[PositionKey, int, int, bool] | None = ((position_key(game), len(game.history), depth, learned)
                                                     if wanted else None)
         if key != self.key:
             if self.job:        # position or depth changed
@@ -1572,6 +1716,13 @@ class Solver:
         if number != solving_move:
             solving_move, new = number, True
         return new
+
+    def pause(self) -> None:
+        # Stop all searching until the next update().
+        global solving_move
+        if self.jobs:
+            self.stop()
+        self.todo, self.newest, solving_move = [], None, None
 
     def start(self, game: Game, key: PositionKey) -> bool:
         # Queue a new position; True if settled at once.
@@ -1748,6 +1899,12 @@ class Evaluator:
                 here.undo()
         return new
 
+    def pause(self) -> None:
+        if self.jobs:
+            self.close()
+            self.pool, self.jobs, self.stale = multiprocessing.Pool(EVALUATORS), [], 0.0
+        self.board = None
+
     def close(self) -> None:
         self.pool.terminate()
         self.pool.join()
@@ -1812,6 +1969,7 @@ def history_click(pos: tuple[int, int]) -> int | None:
 # Run the window.
 def main() -> None:
     global top_left, ai_side, ai_depth, entry, history_back, cursor, settings_open, list_tab, ai_learned
+    global people, net_game
     if sys.platform == "win32":  # no Windows blur
         import ctypes
         try:    # per-screen DPI (8.1+)
@@ -1846,6 +2004,14 @@ def main() -> None:
     held_for: tuple[PositionKey, int] | None = None     # the position it is for
     held_since: float = 0.0
     saved_games: set[tuple[Move, ...]] = set()      # already filed for training
+    menu: str | None = "main" if MAIN_MENU else None    # the menu page showing
+    resume: bool = not MAIN_MENU    # there is a game to go back to
+    picked: int = 0     # menu button under the arrow keys
+    code: str = ""      # online code being typed
+    note: str = ""      # what is wrong with it
+    two_players: bool = False
+    net_seen: int = -1      # online changes already shown
+    auto_setting: bool = game.auto_draw     # put back after an online game
 
     def show() -> None:
         # Draw window and AI bar.
@@ -1866,6 +2032,71 @@ def main() -> None:
         pygame.display.flip()
 
     while True:
+        if menu is not None:    # nothing is searched behind the menu
+            solver.pause()
+            evaluator.pause()
+            opponent.update(game, None, ai_depth, ai_learned)
+            held = None
+            items: list[tuple[str, str]] = menu_items(menu, resume)
+            picked %= len(items)
+            draw_menu(screen, menu, resume, picked, code, note, blind, dark)
+            pygame.display.flip()
+            event = pygame.event.wait()
+            choice: str = ""
+            if event.type == pygame.QUIT:
+                break
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                choice = next((name for spot, name in menu_spots if spot.collidepoint(event.pos)), "")
+            elif event.type == pygame.KEYDOWN:
+                paste: bool = event.key == pygame.K_v and bool(event.mod & (pygame.KMOD_CTRL | pygame.KMOD_META))
+                if event.key in (pygame.K_UP, pygame.K_DOWN):
+                    picked += 1 if event.key == pygame.K_DOWN else -1
+                elif event.key == pygame.K_ESCAPE:
+                    choice = "back" if menu == "online" else "resume" if resume else ""
+                elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    # with a code typed, Enter on the first button joins it
+                    choice = "join" if menu == "online" and code and picked == 0 else items[picked][0]
+                elif menu == "online" and paste:
+                    code, note = online.clean_code(clipboard())[:6], ""
+                elif menu == "online" and event.key == pygame.K_BACKSPACE:
+                    code, note = code[:-1], ""
+                elif menu == "online" and online.clean_code(event.unicode):
+                    code, note = (code + online.clean_code(event.unicode))[:6], ""
+            if choice == "quit":
+                break
+            if choice in ("online", "back"):
+                menu, picked, note = "online" if choice == "online" else "main", 0, ""
+            elif choice == "join" and len(code) != 6:
+                note = "A code has 6 letters and numbers."
+            elif choice == "resume":
+                menu, changed, net_seen = None, True, -1
+            elif choice:        # a new game
+                if net_game is not None:
+                    net_game.close()
+                    net_game = None
+                    game.auto_draw = auto_setting
+                auto_setting = game.auto_draw
+                game = Game()
+                game.auto_draw = auto_setting
+                record.clear()
+                two_players = choice == "two"
+                ai_side = {"x": 1, "o": 0, "watch": BOTH}.get(choice)
+                if choice in ("host", "join"):
+                    net_game = online.Online.host() if choice == "host" else online.Online.join(code)
+                    game.auto_draw = False
+                people = two_players or net_game is not None
+                menu, resume, changed, net_seen = None, True, True, -1
+                cursor, entry, settings_open, history_back = None, None, False, 0
+            continue
+        if net_game is not None:    # follow the other player
+            version, played_online = net_game.snapshot()
+            if version != net_seen:
+                net_seen, changed = version, True
+                followed: Game | None = online.replay(played_online)
+                if followed is not None and [b * 9 + c for b, c in moves_of_game(game)] != played_online:
+                    game = followed
+                    record.clear()
+                    cursor = None
         # openings play unchecked
         # the book is the search AI's
         booked: Move | None = (opening_move(game, openings)
@@ -1895,10 +2126,13 @@ def main() -> None:
                 saved_games.add(played)
                 save_played(played)
         if changed:             # show move first
-            carry(game)         # so solver skips known
+            if not people:
+                carry(game)     # so solver skips known
             show()
-        new: bool = solver.update(game)
-        if new or changed:
+        if people:      # no searching while two people play
+            solver.pause()
+        new: bool = False if people else solver.update(game)
+        if (new or changed) and not people:
             remember(game)
         unsaved = unsaved or new
         if saving and unsaved and time.monotonic() >= save_at:
@@ -1908,8 +2142,10 @@ def main() -> None:
             if SAVE_EVALUATIONS:
                 save_estimates()
             unsaved, save_at = False, time.monotonic() + SAVE_SECONDS
-        evaluated: bool = evaluator.update(game, hints and not game.over)
-        if evaluated or new or changed:
+        if people:
+            evaluator.pause()
+        evaluated: bool = False if people else evaluator.update(game, hints and not game.over)
+        if (evaluated or new or changed) and not people:
             back_up(game)
         if evaluated:
             unsaved = True
@@ -1923,6 +2159,8 @@ def main() -> None:
         busy: bool = bool(solver.jobs or opponent.job or held or evaluator.jobs)
         if busy:
             event: pygame.event.Event = pygame.event.wait(50)
+        elif net_game is not None:      # look for the other player's moves
+            event = pygame.event.wait(100)
         elif saving and unsaved:        # wake up in time for the next save
             event = pygame.event.wait(max(1, int((save_at - time.monotonic()) * 1000)))
         else:
@@ -1953,6 +2191,21 @@ def main() -> None:
                     pygame.event.Event(pygame.KEYDOWN, key=key, mod=mod, unicode="")
         if event.type == pygame.QUIT:
             break
+        # keys that would evaluate, move for someone, or change an online game
+        if people and entry is None and event.type == pygame.KEYDOWN:
+            ctrl: bool = bool(event.mod & (pygame.KMOD_CTRL | pygame.KMOD_META))
+            barred: tuple[int, ...] = (pygame.K_SPACE, pygame.K_i, AI_HERE_BUTTON, pygame.K_h,
+                                       pygame.K_s, pygame.K_t)
+            if net_game is not None:
+                barred += (pygame.K_o, pygame.K_l, pygame.K_a)
+                if ctrl and event.key in (pygame.K_z, pygame.K_v):
+                    continue
+                if event.key == pygame.K_r and not settings_open:
+                    net_game.rematch()
+                if event.key == pygame.K_r:
+                    continue
+            if event.key in barred:
+                continue
         if entry is not None:       # box takes all input
             if event.type == pygame.KEYDOWN:
                 loaded = type_entry(event)
@@ -1961,11 +2214,15 @@ def main() -> None:
                 settings_open = settings_box.collidepoint(event.pos)
                 continue
             cursor = None
-            keep: int | None = history_click(event.pos)
+            keep: int | None = None if net_game is not None else history_click(event.pos)
             if keep is not None:
                 go_to(game, keep)
                 if ai_turn(game, ai_side):      # delay the AI
                     ai_side = None
+            elif net_game is not None:
+                square: Move | None = square_at(event.pos)
+                if square:
+                    net_game.play(square[0] * 9 + square[1])
             elif can_turn(game) and turn_button().collidepoint(event.pos):
                 game = rotate(game)
             elif not computers_turn:
@@ -1992,7 +2249,9 @@ def main() -> None:
             elif event.key in ARROWS:
                 cursor = move_cursor(game, cursor, event.key)
             elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                if cursor is not None and not computers_turn and game.is_legal(*cursor):
+                if cursor is not None and net_game is not None:
+                    net_game.play(cursor[0] * 9 + cursor[1])
+                elif cursor is not None and not computers_turn and game.is_legal(*cursor):
                     game.play(*cursor)
             elif event.key == pygame.K_o:
                 if can_turn(game):
@@ -2008,6 +2267,11 @@ def main() -> None:
                 game = Game()
                 game.auto_draw = auto
                 record.clear()
+            elif event.key == pygame.K_n:
+                menu, picked, settings_open = "main", 0, False
+            elif event.key == COPY_BUTTON:
+                if net_game is not None:
+                    copy_text(net_game.code)
             elif event.key == AI_HERE_BUTTON:   # toggle AI side
                 ai_side = None if ai_side in (game.player, BOTH) else game.player
             elif event.key == pygame.K_i:      # off, then O, then X, then both
@@ -2049,6 +2313,9 @@ def main() -> None:
             loaded.auto_draw = game.auto_draw
             game, ai_side = loaded, None    # delay the AI
             record.clear()
+    if net_game is not None:
+        net_game.close()
+        net_game = None
     solver.close()
     opponent.close()
     evaluator.close()

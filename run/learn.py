@@ -19,6 +19,7 @@ import multiprocessing
 import random
 import signal
 import time
+from types import ModuleType
 
 import rate_moves
 import solver as sg
@@ -121,7 +122,7 @@ def odds(net: Net, game: Game) -> tuple[float, float, float]:
     return (win, draw, loss) if game.player == 0 else (loss, draw, win)
 
 
-def choose(net: Net, game: Game, explore: float = 0.0, rng=random) -> Move:
+def choose(net: Net, game: Game, explore: float = 0.0, rng: "random.Random | ModuleType" = random) -> Move:
     # The learned AI's move: the best expected result (win 1, draw 0, loss -1).
     moves = rate_moves.moves_in(game)
     if rng.random() < explore:

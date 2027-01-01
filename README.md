@@ -4,13 +4,17 @@
 
 The goal is to create opening theory and include the already solved endgame code to make the best AI assistant and opponent.
 
+## Main menu and online play
+
+The desktop GUI (`UTTT.pyw` or `python run/gui.py`) opens on a menu: play the computer as X or O, two players, play online, analysis board, or computer vs computer. Press **N**, or use Settings, to get back to it. To skip it and start on the board, set `main_menu = False` in `core/config.py`; **N** still opens it.
+
+**Online with a friend:** one player picks *Play Online* → *Create a Game* (on the web page: *Online with a friend*) and shares the 6-letter code; the other types it and joins. The PC version and the web version can play each other, and neither needs anything installed. Moves go through [EMQX's free public relay](https://www.emqx.com/en/mqtt/public-mqtt5-broker). The players never connect to each other directly, but the relay is public: treat a game as visible to anyone, and its code as no real lock. Two-person games (online or on one computer) show no eval or hints and nothing is solved.
+
 ## Play in a browser or on a phone
 
 See [MOBILE.md](MOBILE.md) for installing it as an app.
 
 `docs/index.html` is the game as one web page, with the C solver compiled to WebAssembly. Open the file in a browser, or put it online with GitHub Pages: in the repository's **Settings → Pages**, choose **Deploy from a branch**, branch `main`, folder `/docs`. The address is then `https://shadowzlmao2.github.io/UTTT/`.
-
-**Online with a friend:** both open the page from the website (or the app). One picks *Online with a friend* → *Create a game* and shares the link or 6-letter code; the other joins. The browsers connect directly through [PeerJS](https://peerjs.com), a free outside service, so each player's IP address can be seen by the other. Two-person games (online or on one device) show no eval or hints and nothing is solved; use *Analysis board* for that.
 
 It has both players or the computer on either side, three strengths, hints on each move, the eval bar, undo and redo. It does not have the desktop GUI's saved results, position loading or learned AI. It solves exactly once 32 or fewer squares are open on Hard.
 

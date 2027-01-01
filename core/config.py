@@ -4,6 +4,7 @@ x_and_o_numbers: bool = False # O moves first
 track_moves: bool     = True # track all moves
 display_moves: bool   = False # show the moves after the game
 auto_draw: bool  = False # draw once nobody can win (A in GUI)
+main_menu: bool = True # GUI starts on a menu (False: straight to the board)
 stop_at_win: bool = True # GUI stops checking once it finds a win
 save_evaluations: bool = True # GUI saves solved results
 github_evaluations: str = "" # "yourname/repository" for GUI results (see gui.py)

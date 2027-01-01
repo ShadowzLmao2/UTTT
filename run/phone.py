@@ -103,6 +103,8 @@ def estimate(moves: "tuple[int, ...]") -> None:
     # Too early to solve: look further ahead than a phone would.
     game: Game = game_of(moves)
     legal: list[int] = [m for m in range(81) if game.is_legal(*divmod(m, 9))]
+    look = sg.fast_lookwindow
+    assert look is not None     # the caller checks
     for depth in range(10, 22, 2):
         start: float = time.perf_counter()
         best: "tuple[float, int]" = (-2.0, legal[0])
@@ -112,7 +114,7 @@ def estimate(moves: "tuple[int, ...]") -> None:
             if game.over:
                 value = 1.0 if game.winner is not None else 0.0
             else:
-                score: int = -sg.fast_lookwindow(game, depth - 1, -AHEAD_WIN, AHEAD_WIN)
+                score: int = -look(game, depth - 1, -AHEAD_WIN, AHEAD_WIN)
                 value = (math.copysign(1.0, score) if abs(score) > AHEAD_WIN - 1000
                          else max(-0.99, min(0.99, math.tanh(score / 200))))
             game.undo()
@@ -189,7 +191,7 @@ def make_handler(key: str) -> type:
                 return self.send(400, b"bad request", "text/plain")
             self.send(200, json.dumps(reply).encode(), "application/json")
 
-        def log_message(self, *args) -> None:
+        def log_message(self, format: str, *args) -> None:
             pass
 
     return Handler

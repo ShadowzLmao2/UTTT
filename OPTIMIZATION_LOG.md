@@ -661,3 +661,13 @@ stops while the page is hidden. Native code not yet compiled on a real toolchain
 PeerJS (loaded from jsdelivr only when used), 6-letter codes, reconnects after a reload or
 a locked phone, rematch swaps sides. Two-person games never search or show an eval.
 Tested with a stand-in for PeerJS; not yet with the real service.
+
+## 2027-01-01: main menu and online play on the PC
+
+The GUI opens on a menu (config main_menu, default True). Online play moved from PeerJS,
+which plain Python cannot speak, to MQTT on the public relay broker.emqx.io: core/online.py
+(TLS, port 8883) and web/page.html (WebSocket, 8084) use one protocol, so PC and web play each
+other. While two people play the solver, evaluator and opponent are stopped and saved results
+are hidden. Also fixed the type-checker underlines (gui, online, learn, phone).
+Tested against a local stand-in relay (PC-PC, PC-web both ways, reloads, TLS, dropped
+connection) and a stand-in pygame; not yet with the real relay or a real window.
