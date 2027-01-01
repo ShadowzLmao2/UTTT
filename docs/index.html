@@ -101,7 +101,7 @@ button.on { border:2px solid var(--ink); }
     <option value="2" selected>Hard</option>
   </select>
 </div>
-<input id="computer" type="url" hidden placeholder="Computer: paste the address from phone.py" aria-label="Computer address from phone.py">
+<input id="computer" type="text" hidden placeholder="Your PC: code from phone.py" aria-label="Code or address from phone.py" autocomplete="off" autocapitalize="characters" spellcheck="false">
 <div id="list"></div>
 </main>
 
@@ -234,6 +234,9 @@ let worker = null, busy = false, asked = 0, waiting = 0, failure = "";
 // was opened from it, or (in the app) its address was pasted in.
 const APP = !!window.Capacitor;
 let KEY = null, server = "", linked = false;
+// A computer running phone.py is reached either at its address on the same network,
+// or from anywhere through the relay, with the code it prints.
+let pcCode = "", pcKeys = null, pcRelay = null, pcRetry = 0, pcPeer = "", pcHeard = 0;
 function link(address) {
   KEY = null; server = ""; linked = false;
   try {
@@ -245,8 +248,62 @@ function link(address) {
 }
 let pc = null;                  // the computer's newest answer for the position shown
 
+function pairPC(code) {
+  pcCode = code;
+  linked = !!code;
+  pc = null;
+  pcPeer = "";
+  connectPC();
+}
+function connectPC() {
+  clearTimeout(pcRetry);
+  pcRelay?.close();
+  pcRelay = null;
+  if (!pcCode) return;
+  if (pcKeys?.code !== pcCode) pcKeys = makeKeys(pcCode);
+  const mine = pcCode;
+  const down = () => { if (mine === pcCode) pcRetry = setTimeout(connectPC, 3000); };
+  try {
+    pcRelay = openRelay(`${pcKeys.room}/phone`, {
+      ready: () => sendPC(),
+      message: (topic, payload) => { if (mine === pcCode) fromPC(topic, payload); },
+      down,
+    });
+  } catch (error) { down(); }
+}
+// Ask the computer about the position shown.
+function sendPC(peer = pcPeer) {
+  if (!pcRelay?.ready || twoPeople() || over(replay(moves))) return;
+  const topic = `${pcKeys.room}/pc`;
+  pcRelay.publish(topic, seal(pcKeys, topic, JSON.stringify({ t: "ask", moves, id: asked, s: session, c: ++sent, r: peer })));
+}
+function fromPC(topic, payload) {
+  const text = unseal(pcKeys, topic, payload);
+  if (text === null) return;
+  let data;
+  try { data = JSON.parse(text); } catch (error) { return; }
+  if (!data || typeof data.s !== "string" || !Number.isInteger(data.c) || data.r !== session) return;
+  if (data.c <= (seen[data.s] || 0)) return;
+  seen[data.s] = data.c;
+  pcPeer = data.s;
+  if (data.t === "who") return sendPC();      // now it can hear us
+  if (data.t !== "answer" || data.id !== asked || twoPeople()) return;
+  pcHeard = Date.now();
+  pc = data;
+  draw();
+  reply();
+}
+// Keep asking until it has a final answer.
+function pollPC(id) {
+  if (id !== asked || !pcCode || pc?.done || twoPeople() || over(replay(moves)) || document.hidden) return;
+  if (Date.now() - pcHeard > 8000) { pc = { mode: "lost" }; draw(); reply(); }
+  sendPC();
+  setTimeout(() => pollPC(id), pc?.mode === "lost" ? 3000 : 1000);
+}
+
 async function askPC(id) {
   if (id !== asked) return;
+  if (pcCode) { pcHeard = Date.now(); return pollPC(id); }
   let again = 500;
   try {
     const answer = await fetch(server + "/pc", { method: "POST", body: JSON.stringify({ key: KEY, moves }) });
@@ -361,12 +418,12 @@ function send(message, to = net.guest, peer = peerSession) {
   const named = { ...message, s: session, c: ++sent, r: peer };
   const [other, signed] = net.role === "host" ? ["guest", { ...named, to }] : ["host", { ...named, token: net.token }];
   const topic = `${keys.room}/${other}`;
-  relay.publish(topic, seal(topic, JSON.stringify(signed)));
+  relay.publish(topic, seal(keys, topic, JSON.stringify(signed)));
 }
 const sendState = () => send({ t: "state", moves, hostX: net.hostX, game: net.game });
 // A message from the relay. Only ones said to this run of the page are acted on, each once.
 function arrived(topic, payload) {
-  const text = unseal(topic, payload);
+  const text = unseal(keys, topic, payload);
   if (text === null) return;      // not from someone with the code
   let data;
   try { data = JSON.parse(text); } catch (error) { return; }
@@ -449,7 +506,7 @@ function makeKeys(code) {
   const room = ROOM + Array.from(named("topic").slice(0, 16), n => n.toString(16).padStart(2, "0")).join("");
   return { code, room, secret: hmac(named("encrypt")), signing: hmac(named("sign")) };
 }
-function mix(nonce, data) {     // encrypts, and decrypts
+function mix(keys, nonce, data) {     // encrypts, and decrypts
   const input = new Uint8Array(20), view = new DataView(input.buffer);
   input.set(nonce);
   let stream;
@@ -458,18 +515,18 @@ function mix(nonce, data) {     // encrypts, and decrypts
     return byte ^ stream[i % 32];
   });
 }
-const tagOf = (topic, hidden) => keys.signing(Uint8Array.of(...utf.encode(topic), 0, ...hidden));
-function seal(topic, text) {
+const tagOf = (keys, topic, hidden) => keys.signing(Uint8Array.of(...utf.encode(topic), 0, ...hidden));
+function seal(keys, topic, text) {
   const nonce = crypto.getRandomValues(new Uint8Array(16));
-  const hidden = Uint8Array.of(...nonce, ...mix(nonce, utf.encode(text)));
-  return [...hidden, ...tagOf(topic, hidden)];
+  const hidden = Uint8Array.of(...nonce, ...mix(keys, nonce, utf.encode(text)));
+  return [...hidden, ...tagOf(keys, topic, hidden)];
 }
-function unseal(topic, sealed) {     // null unless made with this code, for this topic, and unchanged
+function unseal(keys, topic, sealed) {     // null unless made with this code, for this topic, and unchanged
   if (sealed.length < 48) return null;
   const bytes = Uint8Array.from(sealed), hidden = bytes.subarray(0, -32), tag = bytes.subarray(-32);
-  const right = tagOf(topic, hidden);
+  const right = tagOf(keys, topic, hidden);
   if (right.reduce((wrong, byte, i) => wrong | byte ^ tag[i], 0)) return null;
-  return new TextDecoder().decode(mix(hidden.subarray(0, 16), hidden.subarray(16)));
+  return new TextDecoder().decode(mix(keys, hidden.subarray(0, 16), hidden.subarray(16)));
 }
 
 // MQTT 3.1.1 over a WebSocket, only as much as is needed: one subscription, no delivery receipts.
@@ -825,6 +882,7 @@ function draw() {
   $("value").className = lead > .004 ? "xt" : lead < -.004 ? "ot" : "";
   $("note").textContent = finished ? "" : !visible ? "" : decided ? "proven" : result ? `depth ${result.depth}` : "";
 
+  $("computer").hidden = !mayPair || twoPeople();
   $("pc").hidden = !linked || twoPeople();
   if (linked && !twoPeople()) $("pc").textContent = finished ? "" : computerText(g);
   if (show && !finished && pc?.move >= 0 && !(pc.mode === "exact" && pc.result < 0)) cells[pc.move].classList.add("best");
@@ -912,17 +970,33 @@ document.addEventListener("visibilitychange", () => {
 });
 let stored = null;
 try { stored = JSON.parse(localStorage.getItem("uttt")); } catch (error) {}
-if (APP) {
-  $("computer").hidden = false;
-  try { $("computer").value = localStorage.getItem("uttt-computer") || ""; } catch (error) {}
-  link($("computer").value);
-  $("computer").onchange = e => {
-    link(e.target.value.trim());
-    try { localStorage.setItem("uttt-computer", e.target.value.trim()); } catch (error) {}
-    refresh();
-  };
-} else {
-  link(location.href);
+// A code pairs through the relay; an address (app) connects directly.
+function useComputer(text) {
+  const code = /^https?:/i.test(text) ? "" : text.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  link(code ? "" : text);
+  pairPC(code.length === CODE_LENGTH ? code : "");
+  if (!code) linked = !!KEY && server.startsWith("http:");
+  return !text || linked;
+}
+function enterComputer(text) {
+  const good = useComputer(text);
+  try { localStorage.setItem("uttt-computer", good ? text : ""); } catch (error) {}
+  $("computer").value = good && pcCode ? showCode(pcCode) : text;
+  $("computer").setCustomValidity(good ? "" : "Not a code from phone.py");
+  if (!good) $("computer").reportValidity();
+}
+// The page phone.py itself serves is already connected.
+link(location.href);
+const mayPair = !window.claude && !linked;
+if (mayPair) {
+  const given = new URLSearchParams(location.hash.slice(1)).get("pc");
+  if (given) try { history.replaceState(null, "", location.pathname + location.search); } catch (error) {}
+  let kept = given || "";
+  if (!kept) try { kept = localStorage.getItem("uttt-computer") || ""; } catch (error) {}
+  if (kept) enterComputer(kept);
+  $("computer").onchange = e => { enterComputer(e.target.value.trim()); refresh(); };
+}
+if (!APP) {
   // Installable and usable offline when served from a website.
   if (!linked && (location.protocol === "https:" || location.hostname === "localhost")) {
     try { navigator.serviceWorker?.register("sw.js").catch(() => {}); } catch (error) {}

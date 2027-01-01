@@ -1,5 +1,6 @@
-# Lets your phone use this computer's solver. Run it, then open the printed address on the phone
-# (same Wi-Fi). The phone sends each position by itself and shows this computer's answer.
+# Lets your phone use this computer's solver. Run it, then on the web page type the code it
+# prints (from anywhere), or open the printed address (same Wi-Fi). The phone sends each
+# position by itself and shows this computer's answer.
 #
 #     python phone.py
 #     python phone.py --limit 40 --cores 8
@@ -19,12 +20,15 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))   # game and solver
+import online
 import solver as sg
 from game import Game
 from build_solver import DATA, TEXT, ROOT
 
 PAGE: str = os.path.join(ROOT, "docs", "index.html")
 KEY_FILE: str = os.path.join(DATA, "phone_key.txt")
+CODE_FILE: str = os.path.join(DATA, "pc_code.txt")     # pairs the web page with this computer
+SITE: str = "https://shadowzlmao2.github.io/UTTT/"
 ANSWERS: str = os.path.join(TEXT, "phone.txt")
 AHEAD_WIN: int = 1_000_000
 
@@ -64,6 +68,24 @@ def ask(moves: "tuple[int, ...]") -> dict:
         if not reply["done"]:
             reply["seconds"] = round(time.perf_counter() - started, 1)
     return reply
+
+
+class Remote(online.Link):
+    # Answers the web page through the relay, wherever the phone is. Only someone with
+    # the code can ask, and nobody else can read the questions or answers.
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code, "pc", "phone")
+        self.start()
+
+    def accept(self, data: dict) -> None:
+        if data.get("t") != "ask":
+            return
+        try:
+            reply: dict = ask(tuple(data["moves"]))
+        except (ValueError, KeyError, TypeError):
+            return
+        self.send({**reply, "t": "answer", "id": data.get("id")}, data["s"])
 
 
 def report(moves: "tuple[int, ...]", **found) -> bool:
@@ -209,6 +231,18 @@ def load_key() -> str:
     return key
 
 
+def load_code() -> str:
+    # Kept, so the phone only has to be told once.
+    if os.path.exists(CODE_FILE):
+        with open(CODE_FILE, encoding="utf-8") as file:
+            if len(code := online.clean_code(file.read())) == online.CODE_LENGTH:
+                return code
+    code = online.random_code(online.CODE_LENGTH)
+    with open(CODE_FILE, "w", encoding="utf-8") as file:
+        file.write(code)
+    return code
+
+
 def address() -> str:
     # This computer's address on the local network. Nothing is sent.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
@@ -243,13 +277,19 @@ def main() -> None:
     server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(key))
     solver_thread = threading.Thread(target=work, args=(args.limit, max(1, args.cores), stop))
     solver_thread.start()
-    print(f"On your phone (same Wi-Fi), open:\n\n    http://{address()}:{server.server_port}/?k={key}\n\n"
-          "If Windows asks, allow Python on private networks. Ctrl+C stops.", flush=True)
+    code: str = load_code()
+    remote: Remote = Remote(code)
+    print(f"From anywhere: open this on your phone once (or type the code into the page):\n\n"
+          f"    {SITE}#pc={code}\n\n    PC code: {online.show_code(code)}\n\n"
+          f"Or, on the same Wi-Fi without the website:\n\n"
+          f"    http://{address()}:{server.server_port}/?k={key}\n\n"
+          "Keep the code to yourself. Ctrl+C stops.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        remote.close()
         stop.set()
         cancel.set()
         wake.set()

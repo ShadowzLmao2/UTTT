@@ -678,3 +678,8 @@ connection) and a stand-in pygame; not yet with the real relay or a real window.
 and keys. HMAC-SHA256 in counter mode to encrypt, HMAC-SHA256 to sign (Python has no AES
 built in). Session ids and message numbers stop recordings being played back. The web link
 carries the code after "#". Both players need this version. Not reviewed by a security expert.
+
+## 2027-01-01: the web page reaches the PC from anywhere
+
+phone.py also listens on the encrypted relay (core/online.py Link). The page pairs with its
+12-character code; the same-network address still works. Tested with a local stand-in relay.

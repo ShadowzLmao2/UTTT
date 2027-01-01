@@ -4,4 +4,5 @@ __pycache__/
 *.so
 *.tmp
 data/phone_key.txt
+data/pc_code.txt
 text/phone.txt

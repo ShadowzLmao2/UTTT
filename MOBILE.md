@@ -24,7 +24,7 @@ After changing the page or the solver: `python run/build_web.py`, then `npm run 
 
 ### Your computer's solver in the app
 
-Run `python phone.py` on the computer and paste the address it prints into the app's
+Run `python phone.py` on the computer and type the code it prints (or paste the address) into the app's
 **Computer** box under the buttons.
 
 For iOS, after `npx cap add ios`, add to `ios/App/App/Info.plist`:

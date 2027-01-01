@@ -1,4 +1,5 @@
-# Online play for two people, over a free public MQTT relay. Standard library only.
+# Encrypted messages over a free public MQTT relay. Standard library only.
+# Used for online play, and by run/phone.py to answer the web page from anywhere.
 # The web page (web/page.html) speaks the same protocol, so the two can play each other.
 #
 # Messages are encrypted and signed from end to end. The 12-character game code is the
@@ -134,36 +135,176 @@ def take_packet(buffer: bytearray) -> tuple[int, bytes] | None:
     return first, body
 
 
-class Online:
-    # One seat in one game. A thread does the talking; read moves through snapshot().
+class Link:
+    # One end of an encrypted conversation through the relay. A thread does the talking.
+    # Subclasses say what to do with a message (accept) and what to repeat (beat).
 
-    def __init__(self, role: str, code: str) -> None:
-        self.role: str = role                   # "host" or "guest"
+    def __init__(self, code: str, listen: str, other: str) -> None:
         self.code: str = code
+        self.listen: str = listen               # our end of the topic
+        self.other: str = other
         self.keys: Keys                         # made by the thread: it takes a moment
         self.session: str = secrets.token_hex(8)
         self.peer: str = ""                     # the other side's session
         self.count: int = 0                     # messages sent
         self.seen: dict[str, int] = {}          # newest message from each session
         self.asked: dict[str, float] = {}       # when each was last told our session
+        self.connected: bool = False            # the other side is there
+        self.ready: bool = False                # the relay is there
+        self.trouble: str = ""
+        self.ended: bool = False                # nothing more will happen
+        self.version: int = 0                   # goes up when anything shown changes
+        self.outbox: deque[bytes] = deque()
+        self.lock: threading.RLock = threading.RLock()
+        self.stopping: threading.Event = threading.Event()
+        self.thread: threading.Thread = threading.Thread(target=self.run, daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def close(self) -> None:
+        self.stopping.set()
+        self.thread.join(2.0)
+
+    def send(self, message: dict, session: str = "") -> None:
+        if not self.ready:
+            return
+        self.count += 1
+        message = {**message, "s": self.session, "c": self.count, "r": session or self.peer}
+        topic: str = f"{self.keys.room}/{self.other}"
+        sealed: bytes = self.keys.seal(topic, json.dumps(message, separators=(",", ":")).encode())
+        self.outbox.append(packet(0x30, text_field(topic) + sealed))
+
+    def receive(self, data: dict) -> None:
+        with self.lock:
+            session, count = data.get("s"), data.get("c")
+            if self.ended or not isinstance(session, str) or type(count) is not int \
+                    or not self.meant_for_us(data):
+                return
+            if data.get("r") != self.session:
+                # Not said to this run: a newcomer, one of us restarted, or a recording.
+                # Act on nothing; say who we are, so a real sender can say it again.
+                now: float = time.monotonic()
+                if data.get("t") != "who" and now - self.asked.get(session, 0.0) >= 0.5:
+                    self.asked[session] = now
+                    self.say_who(data, session)
+                return
+            if count <= self.seen.get(session, 0):      # played back
+                return
+            self.seen[session] = count
+            self.accept(data)
+
+    def meant_for_us(self, data: dict) -> bool:
+        return True
+
+    def say_who(self, data: dict, session: str) -> None:
+        self.send({"t": "who"}, session=session)
+
+    def accept(self, data: dict) -> None:
+        raise NotImplementedError
+
+    def beat(self) -> None:
+        pass
+
+    # ---- The thread ----
+
+    def run(self) -> None:
+        self.keys = Keys(self.code)
+        while not self.stopping.is_set():
+            try:
+                self.talk()
+            except OSError as error:        # includes TLS errors
+                with self.lock:
+                    self.ready, self.connected = False, False
+                    self.outbox.clear()
+                    self.trouble = f"Cannot reach the online service ({error}). Trying again."
+                    self.version += 1
+                self.stopping.wait(3.0)
+
+    def talk(self) -> None:
+        # One connection to the relay, until it drops or close() is called.
+        with socket.create_connection((HOST, PORT), timeout=10) as plain, \
+                (ssl.create_default_context().wrap_socket(plain, server_hostname=HOST)
+                 if TLS else plain) as link:
+            # protocol level 4, clean session, keepalive 60 s
+            link.sendall(packet(0x10, text_field("MQTT") + b"\x04\x02\x00\x3c"
+                                + text_field("uttt-" + random_code(12))))
+            buffer: bytearray = bytearray()
+            pinged = arrived = time.monotonic()
+            beat_at: float = 0.0
+            while True:
+                leaving: bool = self.stopping.is_set()      # read before sending the goodbye
+                link.settimeout(10)
+                while self.outbox:
+                    link.sendall(self.outbox.popleft())
+                if leaving:
+                    link.sendall(packet(0xE0))
+                    return
+                now: float = time.monotonic()
+                if now - pinged >= PING:
+                    link.sendall(packet(0xC0))
+                    pinged = now
+                if self.ready and now >= beat_at:
+                    self.beat()
+                    beat_at = now + BEAT
+                    continue        # send it before waiting
+                if now - arrived > 2.5 * PING:
+                    raise OSError("the relay stopped answering")
+                link.settimeout(0.1)
+                try:
+                    data: bytes = link.recv(4096)
+                except TimeoutError:
+                    continue
+                if not data:
+                    raise OSError("the relay closed the connection")
+                arrived = time.monotonic()
+                buffer += data
+                while (found := take_packet(buffer)) is not None:
+                    self.handle(link, *found)
+
+    def handle(self, link: socket.socket, first: int, body: bytes) -> None:
+        kind: int = first >> 4
+        if kind == 2:       # connected: ask for our topic
+            if body[1:2] != b"\x00":
+                raise OSError("the relay refused the connection")
+            link.sendall(packet(0x82, b"\x00\x01" + text_field(f"{self.keys.room}/{self.listen}") + b"\x00"))
+        elif kind == 9:     # subscribed
+            if body[2:3] == b"\x80":
+                raise OSError("the relay refused the topic")
+            with self.lock:
+                self.ready, self.trouble = True, ""
+                self.version += 1
+        elif kind == 3:     # a message
+            end: int = 2 + int.from_bytes(body[:2], "big")
+            text: bytes | None = self.keys.unseal(body[2:end].decode(errors="replace"),
+                                                  body[end + (2 if first & 6 else 0):])
+            if text is None:        # not from someone with the code
+                return
+            try:
+                data = json.loads(text)
+            except (ValueError, RecursionError):
+                return
+            if isinstance(data, dict):
+                self.receive(data)
+
+
+# ---- The game ----
+
+class Online(Link):
+    # One seat in one game. Read moves through snapshot().
+
+    def __init__(self, role: str, code: str) -> None:
+        super().__init__(code, role, "guest" if role == "host" else "host")
+        self.role: str = role                   # "host" or "guest"
         self.token: str = random_code(16) if role == "guest" else ""
         self.guest: str = ""                    # host: who has the other seat
         self.moves: list[int] = []
         self.number: int = 1                    # game number; goes up with rematches
         self.host_x: bool = True
-        self.connected: bool = False            # the other player is there
-        self.ready: bool = False                # the relay is there
-        self.trouble: str = ""
         self.mine: bool = False                 # rematch asked for
         self.theirs: bool = False
-        self.ended: bool = False                # nothing more will happen
-        self.version: int = 0                   # goes up when anything shown changes
         self.heard: float = 0.0
-        self.outbox: deque[bytes] = deque()
-        self.lock: threading.RLock = threading.RLock()
-        self.stopping: threading.Event = threading.Event()
-        self.thread: threading.Thread = threading.Thread(target=self.run, daemon=True)
-        self.thread.start()
+        self.start()
 
     @classmethod
     def host(cls) -> "Online":
@@ -223,23 +364,16 @@ class Online:
         with self.lock:
             if self.ready and not self.ended and (self.role == "guest" or self.guest):
                 self.send({"t": "bye"})
-        self.stopping.set()
-        self.thread.join(2.0)
+        super().close()
 
     # ---- Game protocol ----
 
-    def send(self, message: dict, to: str = "", session: str = "") -> None:
-        if not self.ready:
-            return
-        self.count += 1
-        message = {**message, "s": self.session, "c": self.count, "r": session or self.peer}
+    def send(self, message: dict, session: str = "", to: str = "") -> None:
         if self.role == "host":
-            message, other = {**message, "to": to or self.guest}, "guest"
+            message = {**message, "to": to or self.guest}
         else:
-            message, other = {**message, "token": self.token}, "host"
-        topic: str = f"{self.keys.room}/{other}"
-        sealed: bytes = self.keys.seal(topic, json.dumps(message, separators=(",", ":")).encode())
-        self.outbox.append(packet(0x30, text_field(topic) + sealed))
+            message = {**message, "token": self.token}
+        super().send(message, session)
 
     def send_state(self) -> None:
         self.send({"t": "state", "moves": self.moves, "hostX": self.host_x, "game": self.number})
@@ -267,24 +401,16 @@ class Online:
         self.connected, self.trouble = False, why
         self.version += 1
 
-    def receive(self, data: dict) -> None:
-        with self.lock:
-            session, count, token = data.get("s"), data.get("c"), data.get("token", "")
-            if self.ended or not isinstance(session, str) or type(count) is not int \
-                    or not isinstance(token, str) or (self.role == "guest" and data.get("to") != self.token):
-                return
-            if data.get("r") != self.session:
-                # Not said to this run: a newcomer, one of us restarted, or a recording.
-                # Act on nothing; say who we are, so a real sender can say it again.
-                now: float = time.monotonic()
-                if data.get("t") != "who" and now - self.asked.get(session, 0.0) >= 0.5:
-                    self.asked[session] = now
-                    self.send({"t": "who"}, token, session)
-                return
-            if count <= self.seen.get(session, 0):      # played back
-                return
-            self.seen[session] = count
-            (self.host_receive if self.role == "host" else self.guest_receive)(data)
+    def meant_for_us(self, data: dict) -> bool:
+        if not isinstance(data.get("token", ""), str):
+            return False
+        return self.role == "host" or data.get("to") == self.token
+
+    def say_who(self, data: dict, session: str) -> None:
+        self.send({"t": "who"}, session, data.get("token", ""))
+
+    def accept(self, data: dict) -> None:
+        (self.host_receive if self.role == "host" else self.guest_receive)(data)
 
     def host_receive(self, data: dict) -> None:
         token, kind = data.get("token"), data.get("t")
@@ -293,7 +419,7 @@ class Online:
         if kind == "hello":
             # The first to join owns the other seat.
             if self.guest and self.guest != token:
-                self.send({"t": "full"}, token, data["s"])
+                self.send({"t": "full"}, data["s"], token)
                 return
             self.guest, self.peer = token, data["s"]
             self.heard_them()
@@ -381,84 +507,3 @@ class Online:
                 self.send({"t": "ping", "game": self.number, "n": len(self.moves)})
             else:
                 self.send({"t": "hello"})
-
-    # ---- The thread ----
-
-    def run(self) -> None:
-        self.keys = Keys(self.code)
-        while not self.stopping.is_set():
-            try:
-                self.talk()
-            except OSError as error:        # includes TLS errors
-                with self.lock:
-                    self.ready, self.connected = False, False
-                    self.outbox.clear()
-                    self.trouble = f"Cannot reach the online service ({error}). Trying again."
-                    self.version += 1
-                self.stopping.wait(3.0)
-
-    def talk(self) -> None:
-        # One connection to the relay, until it drops or close() is called.
-        with socket.create_connection((HOST, PORT), timeout=10) as plain, \
-                (ssl.create_default_context().wrap_socket(plain, server_hostname=HOST)
-                 if TLS else plain) as link:
-            # protocol level 4, clean session, keepalive 60 s
-            link.sendall(packet(0x10, text_field("MQTT") + b"\x04\x02\x00\x3c"
-                                + text_field("uttt-" + random_code(12))))
-            buffer: bytearray = bytearray()
-            pinged = arrived = time.monotonic()
-            beat_at: float = 0.0
-            while True:
-                leaving: bool = self.stopping.is_set()      # read before sending the goodbye
-                link.settimeout(10)
-                while self.outbox:
-                    link.sendall(self.outbox.popleft())
-                if leaving:
-                    link.sendall(packet(0xE0))
-                    return
-                now: float = time.monotonic()
-                if now - pinged >= PING:
-                    link.sendall(packet(0xC0))
-                    pinged = now
-                if self.ready and now >= beat_at:
-                    self.beat()
-                    beat_at = now + BEAT
-                    continue        # send it before waiting
-                if now - arrived > 2.5 * PING:
-                    raise OSError("the relay stopped answering")
-                link.settimeout(0.1)
-                try:
-                    data: bytes = link.recv(4096)
-                except TimeoutError:
-                    continue
-                if not data:
-                    raise OSError("the relay closed the connection")
-                arrived = time.monotonic()
-                buffer += data
-                while (found := take_packet(buffer)) is not None:
-                    self.handle(link, *found)
-
-    def handle(self, link: socket.socket, first: int, body: bytes) -> None:
-        kind: int = first >> 4
-        if kind == 2:       # connected: ask for our topic
-            if body[1:2] != b"\x00":
-                raise OSError("the relay refused the connection")
-            link.sendall(packet(0x82, b"\x00\x01" + text_field(f"{self.keys.room}/{self.role}") + b"\x00"))
-        elif kind == 9:     # subscribed
-            if body[2:3] == b"\x80":
-                raise OSError("the relay refused the topic")
-            with self.lock:
-                self.ready, self.trouble = True, ""
-                self.version += 1
-        elif kind == 3:     # a message
-            end: int = 2 + int.from_bytes(body[:2], "big")
-            text: bytes | None = self.keys.unseal(body[2:end].decode(errors="replace"),
-                                                  body[end + (2 if first & 6 else 0):])
-            if text is None:        # not from someone with the code
-                return
-            try:
-                data = json.loads(text)
-            except (ValueError, RecursionError):
-                return
-            if isinstance(data, dict):
-                self.receive(data)

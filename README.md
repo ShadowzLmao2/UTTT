@@ -28,9 +28,12 @@ On the computer, build the solver once (`python build_solver.py` in `run`), then
 python phone.py
 ```
 
-It prints an address. Open it on the phone, on the same Wi-Fi, and allow Python on private networks if Windows asks. The phone sends every position by itself and shows the computer's answer: exact up to 46 open squares (`--limit`), a deeper estimate before that. On Hard, the computer player uses the proven move. Answers are also printed and kept in `text/phone.txt`.
+It prints a link and a 12-character code.
 
-The address holds a key (kept in `data/phone_key.txt`), so others on the network cannot use it. It is for your own network: do not forward the port on your router.
+- **From anywhere:** open the link on your phone once, or type the code into the box on the web page. The page remembers it. Questions and answers go through the same encrypted relay as online play, so no shared network, router setting or extra app is needed. This uses the website, so GitHub Pages has to be on (see above).
+- **Same Wi-Fi, without the website:** open the `http://` address it also prints, and allow Python on private networks if Windows asks. This way is not encrypted; do not forward the port on your router.
+
+The phone sends every position by itself and shows the computer's answer: exact up to 46 open squares (`--limit`), a deeper estimate before that. On Hard, the computer player uses the proven move. Answers are also printed and kept in `text/phone.txt`. Keep the code to yourself (it is in `data/pc_code.txt`): anyone with it can make your computer solve positions. The computer has to stay on and awake.
 
 ## Contents
 
