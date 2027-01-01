@@ -66,9 +66,12 @@ SIDE: int = 220  # width of the result panel
 # side panels keep the board centred
 WIDTH: int
 HEIGHT: int
-WIDTH, HEIGHT = 634 + SIDE * 2, 729  # starting size, scales everything
+EVAL_STRIP: int = 44  # the eval bar and its gap, left of the board
+EVAL_LIGHT: tuple[int, int, int] = (240, 239, 234)    # X's part of the eval bar
+EVAL_DARK: tuple[int, int, int] = (64, 61, 57)        # O's part
+WIDTH, HEIGHT = 634 + (SIDE + EVAL_STRIP) * 2, 729  # starting size, scales everything
 # Compact layout, for small windows: move lists under the buttons.
-COMPACT_WIDTH: int = 828
+COMPACT_WIDTH: int = 872
 COMPACT_HEIGHT: int = 646
 COMPACT_BELOW: float = 0.95    # switch point
 compact: bool = False          # set by fit()
@@ -98,7 +101,8 @@ def fit(width: int, height: int) -> None:
     BOARD = CELL * 3
     title: int = px(52 if compact else 80)     # room for title and AI bar
     side: int = px(226) if compact else 0      # the panel beside the board
-    LEFT = (width - BOARD * 3 - GAP * 2 - side) // 2
+    strip: int = px(EVAL_STRIP) if compact else 0      # otherwise the margin has room
+    LEFT = (width - BOARD * 3 - GAP * 2 - side - strip) // 2 + strip
     TOP = (height - BOARD * 3 - GAP * 2 - title) // 2 + title
 
 
@@ -299,6 +303,7 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
     page_spots.clear()
     list_areas.clear()
     history_spots.clear()
+    draw_eval_bar(screen, game, colors, hints)
     draw_panel(screen, game, colors, hints)
     if compact:     # one list, picked by tabs
         for i, (tab, title) in enumerate((("moves", "Moves"), ("history", "History"))):
@@ -313,7 +318,7 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
             draw_history(screen, game, colors, hints, area)
     else:
         draw_moves(screen, game, colors, hints,
-                   pygame.Rect(px(12), side_top(), LEFT - px(24), height - px(8) - side_top()))
+                   pygame.Rect(px(12), side_top(), LEFT - px(24 + EVAL_STRIP), height - px(8) - side_top()))
         draw_history(screen, game, colors, hints,
                      pygame.Rect(panel_left(), side_top() + px(232), px(214), height - px(240) - side_top()))
     if settings_open:
@@ -855,7 +860,6 @@ def draw_gear(screen: pygame.Surface, centre: tuple[int, int], radius: int, colo
     screen.blit(small, small.get_rect(center=centre))
 
 
-bar_odds: bool = True       # eval bar: learned win/draw/loss odds, else the search's number
 ai_learned: bool = False    # the AI: learned net, else search
 
 
@@ -867,36 +871,44 @@ def net() -> "learn.Net | None":
         return None
 
 
-odds_cache: dict[PositionKey, tuple[float, float, float]] = {}
+def x_lead(game: Game, hints: bool) -> float | None:
+    # The evaluation from X's side, -1 (O wins) to 1 (X wins). None: unknown or hidden.
+    winner: int | None
+    winner, _ = outcome(game)
+    if winner is not None:
+        return 0.0 if winner == -1 else for_x(1.0, winner)
+    best: float | None = evaluation(game) if hints else None
+    return None if best is None else for_x(best, game.player)
 
 
-def shown_odds(game: Game) -> tuple[float, float, float] | None:
-    # (X, draw, O) for the eval bar.
-    if not bar_odds or game.over or net() is None:
-        return None
-    key: PositionKey = position_key(game)
-    if key not in odds_cache:
-        if len(odds_cache) > 2000:
-            odds_cache.clear()
-        odds_cache[key] = learn.odds(net(), copy.deepcopy(game))
-    return odds_cache[key]
-
-
-def draw_odds(screen: pygame.Surface, x: int, top: int, chances: tuple[float, float, float],
-              colors: Palette) -> None:
-    # O on the left, draw in the middle, X on the right.
-    shares: list[int] = [round(c * 100) for c in chances]
-    parts = ((f"O {shares[2]}%", colors[1]), (f"Draw {shares[1]}%", INK), (f"X {shares[0]}%", colors[0]))
-    for (text, color), across, side in zip(parts, (x, x + px(107), x + px(214)), ("midleft", "center", "midright")):
-        label: pygame.Surface = get_font(px(23)).render(text, True, color)
-        screen.blit(label, label.get_rect(**{side: (across, top + px(48))}))
-    bar: pygame.Rect = pygame.Rect(x, top + px(66), px(214), px(16))
-    pygame.draw.rect(screen, FAINT, bar)
-    left: int = round(bar.w * chances[2])
-    right: int = round(bar.w * chances[0])
-    pygame.draw.rect(screen, colors[1], (bar.x, bar.y, left, bar.h))
-    pygame.draw.rect(screen, colors[0], (bar.right - right, bar.y, right, bar.h))
-    pygame.draw.rect(screen, INK, bar, px(1))
+def draw_eval_bar(screen: pygame.Surface, game: Game, colors: Palette, hints: bool) -> None:
+    # Left of the board, like Stockfish's: X is the light side and fills from the bottom.
+    if not hints and not game.over:
+        return
+    lead: float | None = x_lead(game, hints)
+    decided: bool = game.over or position_value(game) is not None
+    share: float = 0.5
+    if lead is not None:    # square root, so small leads show; both show until decided
+        share += math.copysign(math.sqrt(abs(lead)), lead) * (0.5 if decided else 0.47)
+    height: int = BOARD * 3 + GAP * 2
+    bar: pygame.Rect = pygame.Rect(LEFT - px(EVAL_STRIP), TOP + px(22), px(32), height - px(44))
+    light: int = round(bar.h * share)
+    pygame.draw.rect(screen, EVAL_DARK, bar)
+    pygame.draw.rect(screen, EVAL_LIGHT, (bar.x, bar.bottom - light, bar.w, light))
+    pygame.draw.line(screen, FAINT, (bar.x, bar.centery), (bar.right - px(1), bar.centery), px(2))
+    pygame.draw.rect(screen, FAINT, bar, px(1))
+    for player, across in ((1, TOP + px(9)), (0, TOP + height - px(9))):
+        mark: pygame.Surface = get_font(px(24)).render("XO"[player], True, colors[player])
+        screen.blit(mark, mark.get_rect(center=(bar.centerx, across)))
+    # The number sits at the leader's end, without a sign.
+    text: str = ("..." if lead is None else f"{abs(lead):.2f}" if not decided
+                 else "½-½" if lead == 0 else "1-0" if lead > 0 else "0-1")
+    size: int = px(18)
+    while size > 8 and get_font(size).size(text)[0] > bar.w - px(2):
+        size -= 1
+    below: bool = share >= 0.5
+    label: pygame.Surface = get_font(size).render(text, True, EVAL_DARK if below else EVAL_LIGHT)
+    screen.blit(label, label.get_rect(center=(bar.centerx, bar.bottom - px(13) if below else bar.y + px(13))))
 
 
 # Right panel: eval and buttons.
@@ -914,37 +926,16 @@ def draw_panel(screen: pygame.Surface, game: Game, colors: Palette, hints: bool)
         screen.blit(label, label.get_rect(center=box.center))
     else:
         screen.blit(get_font(px(30)).render("Evaluation", True, INK), (x, top))
-        best: float | None = evaluation(game) if hints else None
-        chances = shown_odds(game) if hints and position_value(game) is None else None
-        if chances:
-            draw_odds(screen, x, top, chances, colors)
-        # Bar fills from the middle towards the leader.
-        lead: float = 0.0       # -1 (O) to 1 (X)
-        if best is not None:
-            lead = best if game.player == 0 else -best
-        ahead: Color = INK if round(lead, 2) == 0 else colors[0 if lead > 0 else 1]
-        if chances:
-            draw_buttons(screen, game)
-            return
-        text = "Off" if not hints else "..." if best is None else number(lead)
-        label = get_font(px(30)).render(text, True, ahead)
-        screen.blit(label, label.get_rect(center=(x + px(107), top + px(48))))
+        lead: float | None = x_lead(game, hints)
+        ahead: Color = INK if lead is None or round(lead, 2) == 0 else colors[0 if lead > 0 else 1]
+        text = "Off" if not hints else "..." if lead is None else number(lead)
+        label = get_font(px(46)).render(text, True, ahead)
+        screen.blit(label, label.get_rect(midleft=(x, top + px(56))))
         depth: int = estimated.get(position_key(game), 0)
         note: str = ("" if not hints else "proven" if position_value(game) is not None
                      else f"depth {depth}" if depth else "")
-        small: pygame.Surface = get_font(px(18)).render(note, True, INK)
-        screen.blit(small, small.get_rect(midright=(x + px(214), top + px(48))))
-        bar: pygame.Rect = pygame.Rect(x + px(24), top + px(72), px(166), px(12))
-        for player, across in ((1, x + px(8)), (0, x + px(206))):
-            mark: pygame.Surface = get_font(px(30)).render("XO"[player], True, colors[player])
-            screen.blit(mark, mark.get_rect(center=(across, bar.centery)))
-        pygame.draw.rect(screen, FAINT, bar, px(1), border_radius=px(5))
-        # square root, so small leads show
-        end: int = bar.centerx + round(math.copysign(math.sqrt(abs(lead)), lead) * bar.w / 2)
-        if end != bar.centerx:
-            pygame.draw.rect(screen, ahead, (min(bar.centerx, end), bar.y + px(2),
-                                             abs(end - bar.centerx), bar.h - px(4)))
-        pygame.draw.line(screen, INK, (bar.centerx, bar.y - px(2)), (bar.centerx, bar.bottom + px(1)), px(2))
+        small: pygame.Surface = get_font(px(20)).render(note, True, INK)
+        screen.blit(small, small.get_rect(midright=(x + px(214), top + px(56))))
     draw_buttons(screen, game)
 
 
@@ -986,7 +977,7 @@ def draw_settings(screen: pygame.Surface, game: Game, blind: bool, dark: bool, h
     global settings_box
     button_spots.clear()
     size: int = BOARD * 3 + GAP * 2
-    box: pygame.Rect = pygame.Rect(0, 0, px(440), px(638))
+    box: pygame.Rect = pygame.Rect(0, 0, px(440), px(610))
     box.center = (LEFT + size // 2, TOP + size // 2)
     box.clamp_ip(screen.get_rect())
     settings_box = box
@@ -1044,7 +1035,6 @@ def draw_settings(screen: pygame.Surface, game: Game, blind: bool, dark: bool, h
     heading("Game")
     switch("Auto Draw", "A", pygame.K_a, game.auto_draw)
     switch("Hints", "H", pygame.K_h, hints)
-    row("Eval Bar", "B", pygame.K_b, "Odds" if bar_odds else "Search", bar_odds)
     switch("Top Left Only", "T", pygame.K_t, top_left)
 
     heading("Display")
@@ -1821,7 +1811,7 @@ def history_click(pos: tuple[int, int]) -> int | None:
 
 # Run the window.
 def main() -> None:
-    global top_left, ai_side, ai_depth, entry, history_back, cursor, settings_open, list_tab, ai_learned, bar_odds
+    global top_left, ai_side, ai_depth, entry, history_back, cursor, settings_open, list_tab, ai_learned
     if sys.platform == "win32":  # no Windows blur
         import ctypes
         try:    # per-screen DPI (8.1+)
@@ -2028,8 +2018,6 @@ def main() -> None:
                 ai_depth = max(ai_depth - 1, 1)
             elif event.key == pygame.K_s:
                 ai_learned = not ai_learned
-            elif event.key == pygame.K_b:
-                bar_odds = not bar_odds
             elif event.key == pygame.K_t:
                 top_left = not top_left
             elif event.key == pygame.K_c:

@@ -87,7 +87,6 @@ Without `--depth`, the AI decides how far to look based on how long it takes. Pr
 | I | Choose what the AI plays: O, then X, then both, then off |
 | + / - | Change how many moves ahead the AI and the evaluations look (1 to 20; starts at 14, and each 2 more is about 10 times slower) |
 | H | Hints on or off |
-| B | Eval bar: learned win/draw/loss odds, or the search's number |
 | S | AI style: Search or Learned |
 | T | Top left on or off |
 | A | Auto draw on or off |
@@ -106,7 +105,7 @@ The buttons on the right are for playing. The settings screen (Esc) has the comp
 
 A move the solver has no answer for yet shows an evaluation from -1 to 1: above 0 is good for X, below 0 is good for O. It comes from looking ahead as far as the depth setting (14 to start with; evaluations round odd numbers up). On the board, each number is written in the color of the player it favors, stronger the further it is from 0. The depth reached so far is shown beside it. The bar stretches small leads so they can be seen, so go by the number for how big one is. Only ±1.00 is certain; anything between is an estimate, and early in the game it stays close to 0. What is found in later positions is passed back to the moves that led there, so it is still shown after an undo.
 
-Until a result is proven, the bar at the side shows chances from the learned AI instead: **O**, **Draw** and **X**, the likely result with good play from here. Early in a game all three are close, because nobody knows yet. B switches back to the search's number.
+The eval bar left of the board works like a chess engine's: the light part is X's share and the dark part O's, with the size of the lead written at the leader's end (1-0, 0-1 or ½-½ once decided). It is hidden when hints are off.
 
 ### Top left
 

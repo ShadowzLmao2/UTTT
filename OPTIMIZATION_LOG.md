@@ -625,3 +625,9 @@ exact table for a single open board (-2%, about 2% faster, maybe later); skippin
 look-ahead for forced moves or limiting it to the first few moves (no better or worse);
 not storing forced positions (+3%); two remembered moves per board; retuning the hand
 move-ordering numbers with history on.
+
+## 2026-12-31: eval bar back to the search's number, Stockfish style
+
+The win/draw/loss odds bar and its B setting are gone. A vertical bar sits left of the
+board (X light, O dark, number at the leader's end); the panel shows the signed number.
+The learned AI style and learn.py are unchanged.
