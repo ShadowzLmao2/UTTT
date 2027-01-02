@@ -827,7 +827,18 @@ function choose(move) {
 
 const signed = v => Math.abs(v) < .005 ? "0.00" : (v > 0 ? "+" : "") + v.toFixed(2);
 
+const FRAME_MS = 1000 / 30;     // the page is redrawn at most this often
+let painted = -FRAME_MS, paintDue = 0;
+
+// Redraw now, or as soon as the last frame is old enough. Calls in between share one redraw.
 function draw() {
+  if (paintDue) return;
+  const frame = () => { paintDue = 0; painted = performance.now(); paint(); };
+  const wait = painted + FRAME_MS - performance.now();
+  if (wait <= 0) frame(); else paintDue = setTimeout(frame, wait);
+}
+
+function paint() {
   const g = replay(moves), finished = over(g);
   $("title").innerHTML = failure ? failure
     : g.winner >= 0 ? `<span class="${g.winner ? "ot" : "xt"}">${"XO"[g.winner]} wins</span>`
@@ -1014,7 +1025,7 @@ if (!APP) {
   }
 }
 // An installed copy says when the website has something newer.
-const VERSION = "83e84949db";
+const VERSION = "2aae8dd702";
 async function checkUpdate() {
   if (APP || window.claude || linked && !pcCode || !/^https?:$/.test(location.protocol)) return;
   try {

@@ -1983,6 +1983,20 @@ def history_click(pos: tuple[int, int]) -> int | None:
     return next((keep for spot, keep in history_spots if spot.collidepoint(pos)), None)
 
 
+FRAME_SECONDS: float = 1 / 30   # the window is redrawn at most this often
+flipped_at: float = 0.0
+
+
+def flip() -> None:
+    # Show what was drawn, waiting first if the last frame was too recent.
+    global flipped_at
+    wait: float = flipped_at + FRAME_SECONDS - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    flipped_at = time.monotonic()
+    pygame.display.flip()
+
+
 # Run the window.
 def main() -> None:
     global top_left, ai_side, ai_depth, entry, history_back, cursor, settings_open, list_tab, ai_learned
@@ -2046,7 +2060,7 @@ def main() -> None:
             if seconds >= THINKING_DELAY:
                 draw_thinking(screen, COLORS[blind, dark], game.player, bool(opponent.progress[0]),
                               1.0 if held else opponent.progress[1], seconds)
-        pygame.display.flip()
+        flip()
 
     while True:
         if menu is not None:    # nothing is searched behind the menu
@@ -2057,7 +2071,7 @@ def main() -> None:
             items: list[tuple[str, str]] = menu_items(menu, resume)
             picked %= len(items)
             draw_menu(screen, menu, resume, picked, code, note, blind, dark)
-            pygame.display.flip()
+            flip()
             event = pygame.event.wait()
             choice: str = ""
             if event.type == pygame.QUIT:

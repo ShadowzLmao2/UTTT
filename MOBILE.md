@@ -30,6 +30,25 @@ which hands it to the app through a `uttt://` address. Pasting a whole link into
 works as well. Invites shared from the app are website links, so anyone can open them.
 `npm run android` / `npm run ios` register `uttt://` by themselves.
 
+### Links that open the app (Android)
+
+Android can open website links straight in the app, without the button. The website has to name
+the app's signing key, in a file at the top of the domain:
+
+1. Build and run the app once from Android Studio, then run `npm run android` again. It writes
+   `mobile/site-root/`.
+2. On GitHub, make a public repository named exactly `ShadowzLmao2.github.io`.
+3. Add two files to it (Add file, Create new file; type the whole path as the name):
+   `.nojekyll` (empty) and `.well-known/assetlinks.json` (copied from `site-root`).
+4. In that repository: Settings, Pages, deploy from branch `main`, folder `/ (root)`.
+5. When https://shadowzlmao2.github.io/.well-known/assetlinks.json shows the file, reinstall the
+   app (Android checks at install).
+
+Every link under `/UTTT/` then opens in the app, the plain website too. Links tapped in messages
+and other apps do this; an address typed into the browser does not. An app built on another
+computer has another key: add its fingerprint to the list in the file. The same thing on iPhone
+needs a paid Apple developer account, so there the button stays.
+
 ### Your computer's solver in the app
 
 Run `python phone.py` on the computer and type the code it prints (or paste the address) into the app's

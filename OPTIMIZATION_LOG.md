@@ -683,3 +683,9 @@ carries the code after "#". Both players need this version. Not reviewed by a se
 
 phone.py also listens on the encrypted relay (core/online.py Link). The page pairs with its
 12-character code; the same-network address still works. Tested with a local stand-in relay.
+
+## 2027-01-01: 30 redraws a second, links open the app
+
+The window (gui.py flip) and the page (draw/paint) redraw at most 30 times a second. add-native.js
+adds an Android App Links filter and writes site-root/ with assetlinks.json, which goes in a
+ShadowzLmao2.github.io repository (MOBILE.md). Checked on stand-ins only, not on a phone.
