@@ -303,6 +303,9 @@ class Online(Link):
         self.host_x: bool = True
         self.mine: bool = False                 # rematch asked for
         self.theirs: bool = False
+        self.draw_mine: bool = False            # draw offered in this position
+        self.draw_theirs: bool = False
+        self.drawn: bool = False                # both agreed to a draw
         self.heard: float = 0.0
         self.start()
 
@@ -328,9 +331,12 @@ class Online(Link):
         with self.lock:
             if self.connected:
                 game: Game | None = replay(self.moves)
-                done: bool = game is not None and game.over
+                done: bool = self.drawn or (game is not None and game.over)
                 more: str = (" Waiting for them to accept the rematch." if done and self.mine
-                             else " They want a rematch." if done and self.theirs else " Connected.")
+                             else " They want a rematch." if done and self.theirs
+                             else " Draw agreed." if self.drawn
+                             else " Draw offered: waiting for them." if self.draw_mine
+                             else " They offer a draw." if self.draw_theirs else " Connected.")
                 return f"You are {'XO'[self.side]}.{more}"
             if self.trouble:
                 return self.trouble
@@ -341,10 +347,11 @@ class Online(Link):
     def play(self, move: int) -> bool:
         with self.lock:
             game: Game | None = replay(self.moves)
-            if not self.connected or game is None or game.player != self.side \
+            if not self.connected or self.drawn or game is None or game.player != self.side \
                     or not game.is_legal(*divmod(move, 9)):
                 return False
             self.moves.append(move)
+            self.draw_mine = self.draw_theirs = False      # a move turns an offer down
             self.send({"t": "move", "game": self.number, "n": len(self.moves) - 1, "move": move})
             self.version += 1
             return True
@@ -352,11 +359,32 @@ class Online(Link):
     def rematch(self) -> None:
         with self.lock:
             game: Game | None = replay(self.moves)
-            if not self.connected or game is None or not game.over:
+            if not self.connected or game is None or not (game.over or self.drawn):
                 return
             self.mine = True
             self.send({"t": "rematch", "game": self.number})
             self.start_again()
+            self.version += 1
+
+    def offer_draw(self) -> None:
+        # Offer a draw, or accept the one offered.
+        with self.lock:
+            game: Game | None = replay(self.moves)
+            if not self.connected or self.drawn or game is None or game.over:
+                return
+            self.draw_mine = True
+            if self.role == "host" and self.draw_theirs:
+                self.agree()
+            else:
+                self.send({"t": "draw", "game": self.number, "n": len(self.moves)})
+            self.version += 1
+
+    def decline_draw(self) -> None:
+        with self.lock:
+            if not self.connected or not self.draw_theirs:
+                return
+            self.draw_theirs = False
+            self.send({"t": "nodraw", "game": self.number, "n": len(self.moves)})
             self.version += 1
 
     def close(self) -> None:
@@ -376,13 +404,31 @@ class Online(Link):
         super().send(message, session)
 
     def send_state(self) -> None:
-        self.send({"t": "state", "moves": self.moves, "hostX": self.host_x, "game": self.number})
+        self.send({"t": "state", "moves": self.moves, "hostX": self.host_x, "game": self.number,
+                   "draw": self.drawn})
+
+    def agree(self) -> None:
+        # The host has both offers: the game is drawn.
+        self.drawn, self.draw_mine, self.draw_theirs = True, False, False
+        self.version += 1
+        self.send_state()
+
+    def here(self, data: dict) -> bool:
+        # Is this message about the position on our board?
+        return data.get("game") == self.number and data.get("n") == len(self.moves)
+
+    def offered(self, offer: bool) -> None:
+        if offer != self.draw_theirs and not self.drawn:
+            self.draw_theirs = offer
+            self.version += 1
 
     def start_again(self) -> None:
         # Once both ask, the host starts a new game with the sides swapped.
         game: Game | None = replay(self.moves)
-        if self.role == "host" and self.mine and self.theirs and game is not None and game.over:
+        if self.role == "host" and self.mine and self.theirs and game is not None \
+                and (game.over or self.drawn):
             self.mine = self.theirs = False
+            self.drawn = self.draw_mine = self.draw_theirs = False
             self.moves = []
             self.number += 1
             self.host_x = not self.host_x
@@ -429,13 +475,28 @@ class Online(Link):
             return
         self.peer = data["s"]
         if kind == "bye":
-            self.guest, self.peer, self.theirs = "", "", False
+            self.guest, self.peer, self.theirs, self.draw_theirs = "", "", False, False
             self.gone("The other player left. Waiting for someone to join.")
             return
         new: bool = self.heard_them()
         if kind in ("ping", "who"):
-            if new or data.get("game") != self.number or data.get("n") != len(self.moves):
+            # their pings repeat an offer, in case the message saying so was lost
+            if kind == "ping" and self.here(data):
+                self.offered(bool(data.get("draw")))
+                if self.draw_mine and self.draw_theirs:
+                    self.agree()
+            if new or data.get("game") != self.number or data.get("n") != len(self.moves) \
+                    or bool(data.get("drawn", self.drawn)) != self.drawn:
                 self.send_state()
+        elif kind == "draw" and self.here(data) and not self.drawn:
+            game: Game | None = replay(self.moves)
+            if game is not None and not game.over:
+                self.offered(True)
+                if self.draw_mine:
+                    self.agree()
+        elif kind == "nodraw" and self.here(data):
+            self.draw_mine = False
+            self.version += 1
         elif kind == "move":
             if not self.take_move(data):
                 self.send_state()
@@ -465,11 +526,15 @@ class Online(Link):
             theirs: Game | None = replay(moves)
             if theirs is None:
                 return
-            if number != self.number:
+            same: bool = number == self.number
+            if not same:
                 self.mine = self.theirs = False
+            if number != self.number or moves != self.moves or data.get("draw"):
+                self.draw_mine = self.draw_theirs = False
             self.number, self.host_x = number, bool(data.get("hostX"))
+            self.drawn = bool(data.get("draw"))
             # A move of ours may have been lost on the way: send it again.
-            if len(self.moves) == len(moves) + 1 and self.moves[:len(moves)] == moves \
+            if same and not self.drawn and len(self.moves) == len(moves) + 1 and self.moves[:len(moves)] == moves \
                     and theirs.player == self.side:
                 self.send({"t": "move", "game": number, "n": len(moves), "move": self.moves[-1]})
             else:
@@ -481,16 +546,24 @@ class Online(Link):
         elif kind == "rematch" and data.get("game") == self.number:
             self.theirs = True
             self.version += 1
+        elif kind == "ping" and self.here(data):
+            self.offered(bool(data.get("draw")))
+        elif kind == "draw" and self.here(data):
+            self.offered(True)
+        elif kind == "nodraw" and self.here(data):
+            self.draw_mine = False
+            self.version += 1
 
     def take_move(self, data: dict) -> bool:
         # The other player's move, if it fits.
         game: Game | None = replay(self.moves)
         move = data.get("move")
-        if game is None or data.get("game") != self.number or data.get("n") != len(self.moves) \
+        if game is None or self.drawn or data.get("game") != self.number or data.get("n") != len(self.moves) \
                 or game.player == self.side or type(move) is not int or not 0 <= move <= 80 \
                 or not game.is_legal(*divmod(move, 9)):
             return False
         self.moves.append(move)
+        self.draw_mine = self.draw_theirs = False
         self.version += 1
         return True
 
@@ -502,8 +575,10 @@ class Online(Link):
                 self.gone("Lost the other player. Waiting for them to return.")
             if self.role == "host":
                 if self.guest:
-                    self.send({"t": "ping"})
+                    self.send({"t": "ping", "game": self.number, "n": len(self.moves),
+                               "draw": self.draw_mine})
             elif self.connected:
-                self.send({"t": "ping", "game": self.number, "n": len(self.moves)})
+                self.send({"t": "ping", "game": self.number, "n": len(self.moves),
+                           "draw": self.draw_mine, "drawn": self.drawn})
             else:
                 self.send({"t": "hello"})

@@ -289,14 +289,14 @@ def draw(screen: pygame.Surface, game: Game, blind: bool = False, dark: bool = T
         text: str
         color: Color
         text, color = f"{'XO'[game.winner]} wins", colors[game.winner]
-    elif game.over:
+    elif game.over or (net_game is not None and net_game.drawn):
         text, color = "Draw", INK
     else:
         where: str = "any highlighted board" if game.target is None else "the highlighted board"
         if len(moves) < len(legal_moves(game)):
             where = "a highlighted square"
         text, color = f"{'XO'[game.player]} to play {'on' if where.endswith('square') else 'in'} {where}", colors[game.player]
-    if net_game is not None and not game.over:
+    if net_game is not None and not game.over and not net_game.drawn:
         if not net_game.connected:
             text, color = "Online Game", INK
         elif game.player == net_game.side:
@@ -807,6 +807,8 @@ def draw_history(screen: pygame.Surface, game: Game, colors: Palette, hints: boo
 settings_open: bool = False     # settings (Esc)
 QUIT_BUTTON: int = -1           # Quit button's key
 AI_HERE_BUTTON: int = -2        # "AI Plays X" key
+DRAW_BUTTON: int = -4           # "Offer Draw" and "Accept Draw"
+DECLINE_BUTTON: int = -5
 COPY_BUTTON: int = -3           # "Copy Code" key
 settings_box: pygame.Rect = pygame.Rect(0, 0, 0, 0)     # settings screen area
 # buttons: area, key, modifiers
@@ -1034,8 +1036,14 @@ def draw_people_panel(screen: pygame.Surface, game: Game, colors: Palette) -> No
         return
     button_spots.clear()
     waiting: bool = net_game.role == "host" and not net_game.connected
+    done: bool = game.over or net_game.drawn
+    playing: bool = net_game.connected and not done
+    offer: str = ("Accept Draw" if net_game.draw_theirs else
+                  "Draw Offered" if net_game.draw_mine else "Offer Draw")
     buttons: tuple[tuple[int, int, str, int, bool], ...] = (
-        (0, 0, "Rematch (R)", pygame.K_r, game.over and net_game.connected),
+        (2, 0, offer, DRAW_BUTTON, playing and not net_game.draw_mine),
+        (2, 1, "Decline", DECLINE_BUTTON, playing and net_game.draw_theirs),
+        (0, 0, "Rematch (R)", pygame.K_r, done and net_game.connected),
         (0, 1, "Copy Code", COPY_BUTTON, waiting),
         (1, 0, "Menu (N)", pygame.K_n, True),
         (1, 1, "Settings", pygame.K_ESCAPE, True))
@@ -2300,6 +2308,9 @@ def main() -> None:
                 record.clear()
             elif event.key == pygame.K_n:
                 menu, picked, settings_open = "main", 0, False
+            elif event.key in (DRAW_BUTTON, DECLINE_BUTTON):
+                if net_game is not None:
+                    net_game.offer_draw() if event.key == DRAW_BUTTON else net_game.decline_draw()
             elif event.key == COPY_BUTTON:
                 if net_game is not None:
                     copy_text(online.show_code(net_game.code))

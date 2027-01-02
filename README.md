@@ -24,6 +24,10 @@ Under the board:
 
 **With a friend online:** pick *Online with a friend*, press *Create a game* and send them the code (or use *Share*). They type it in and press *Join*.
 
+When several moves are mirror images or rotations of each other, the website's computer plays the one nearest the top left. **Show mirror moves** fades the repeats, so you can see which moves are really different.
+
+Either player can press **Offer draw**. The game is drawn if the other presses **Accept draw**; **Decline**, or making a move, turns it down.
+
 ## Main menu and online play
 
 The desktop GUI (`UTTT.pyw` or `python run/gui.py`) opens on a menu: play the computer (then pick X, which goes first, or O), two players, play online, analysis board, or computer vs computer. Press **N**, or use Settings, to get back to it. To skip it and start on the board, set `main_menu = False` in `core/config.py`; **N** still opens it.

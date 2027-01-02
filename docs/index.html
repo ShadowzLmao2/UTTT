@@ -34,6 +34,7 @@ h1 { font-size:18px; font-weight:400; text-align:center; min-height:26px; margin
 .small.lit .cell { background:var(--lit); }
 .cell:focus-visible { outline:2px solid var(--ink); outline-offset:-2px; }
 .cell.legal { cursor:pointer; }
+.cell.twin { opacity:.3; }
 .cell.best { box-shadow:inset 0 0 0 2px var(--ink); }
 .cell.last { box-shadow:inset 0 -3px 0 var(--ink); }
 .cell svg { width:64%; height:64%; }
@@ -62,6 +63,8 @@ button.on { border:2px solid var(--ink); }
 #list { font-size:13px; margin-top:6px; word-spacing:4px; overflow-wrap:anywhere; }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 #update, #openapp { width:100%; margin-top:6px; }
+#mirrors { width:100%; margin-bottom:6px; }
+#twins { font-size:12px; margin:0 0 6px 42px; }
 </style>
 </head>
 <body>
@@ -78,6 +81,10 @@ button.on { border:2px solid var(--ink); }
     <div class="join"><input id="code" placeholder="Code" aria-label="Game code" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="ui" id="join">Join</button></div>
   </div>
   <div class="room" id="room"><span id="status" role="status"></span><button class="ui" id="share">Share</button></div>
+  <div class="row two" id="drawrow" hidden>
+    <button class="ui" id="draw">Offer draw</button>
+    <button class="ui" id="nodraw">Decline</button>
+  </div>
 </div>
 <div id="pc" hidden></div>
 <div id="heat" role="status" hidden></div>
@@ -102,6 +109,8 @@ button.on { border:2px solid var(--ink); }
     <option value="2" selected>Hard</option>
   </select>
 </div>
+<button class="ui" id="mirrors">Show mirror moves</button>
+<div id="twins" hidden></div>
 <input id="computer" type="text" hidden placeholder="Your PC: code from phone.py" aria-label="Code or address from phone.py" autocomplete="off" autocapitalize="characters" spellcheck="false">
 <button class="ui" id="openapp" hidden>Have the app installed? Open this there</button>
 <button class="ui" id="update" hidden>New version: tap to update</button>
@@ -126,6 +135,20 @@ function played(g, move) {          // a new game with the move made
   return n;
 }
 const replay = moves => moves.reduce(played, newGame());
+
+// The 8 ways to turn or mirror a 3x3 grid, as where each of its squares goes.
+const TURNS = [(r, c) => [r, c], (r, c) => [c, 2 - r], (r, c) => [2 - r, 2 - c], (r, c) => [2 - c, r],
+               (r, c) => [r, 2 - c], (r, c) => [2 - r, c], (r, c) => [c, r], (r, c) => [2 - c, 2 - r]]
+  .map(turn => Array.from({ length: 9 }, (_, i) => { const [r, c] = turn(i / 3 | 0, i % 3); return r * 3 + c; }));
+const turned = (mask, to) => to.reduce((out, j, i) => out | (mask >> i & 1) << j, 0);
+// The turns that leave this position looking exactly as it does now (the first always does).
+const symmetries = g => TURNS.filter(to => (g.target < 0 || to[g.target] === g.target)
+  && turned(g.closed, to) === g.closed
+  && [0, 1].every(p => turned(g.won[p], to) === g.won[p] && g.marks[p].every((m, b) => turned(m, to) === g.marks[p][to[b]])));
+// Where a move is on the whole 9x9 board, counted left to right, top to bottom.
+const reading = m => ((m / 27 | 0) * 3 + (m % 9 / 3 | 0)) * 9 + (m / 9 | 0) % 3 * 3 + m % 3;
+// Of all the moves that are the same move as this one, the one nearest the top left.
+const topLeft = (turns, m) => turns.map(to => to[m / 9 | 0] * 9 + to[m % 9]).reduce((a, b) => reading(b) < reading(a) ? b : a);
 </script>
 
 <script id="engine" type="text/plain">
@@ -230,7 +253,7 @@ const mark = (p, extra = "") => p === 0
   ? `<svg viewBox="0 0 10 10" ${extra}><path class="x" d="M1.5 1.5 8.5 8.5M8.5 1.5 1.5 8.5" stroke-width="1.4" stroke-linecap="round" fill="none"/></svg>`
   : `<svg viewBox="0 0 10 10" ${extra}><circle class="o" cx="5" cy="5" r="3.6" stroke-width="1.4" fill="none"/></svg>`;
 
-let moves = [], undone = [], hints = true, rival = 1, level = 2;
+let moves = [], undone = [], hints = true, rival = 1, level = 2, mirrors = false;
 let result = null;              // newest analysis of the position shown
 let worker = null, busy = false, asked = 0, waiting = 0, failure = "";
 // Linked to run/phone.py on a computer, that computer solves each position too: either the page
@@ -402,7 +425,8 @@ const BROKER = "wss://broker.emqx.io:8084/mqtt";
 const ROOM = "uttt-shadowz2/", CODE_LENGTH = 12, LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const online = () => rival === 3;
 const twoPeople = () => rival === -1 || rival === 3;
-const net = { role: null, code: "", token: "", guest: "", game: 1, hostX: true };    // remembered
+const net = { role: null, code: "", token: "", guest: "", game: 1, hostX: true, drawn: false };    // remembered
+let drawMine = false, drawTheirs = false;     // draw offered in this position
 let relay = null, conn = false, life = 0, retry = 0, heard = 0, trouble = "", mine = false, theirs = false;
 const side = () => (net.role === "host") === net.hostX ? 0 : 1;
 function randomCode(length) {
@@ -426,7 +450,32 @@ function send(message, to = net.guest, peer = peerSession) {
   const topic = `${keys.room}/${other}`;
   relay.publish(topic, seal(keys, topic, JSON.stringify(signed)));
 }
-const sendState = () => send({ t: "state", moves, hostX: net.hostX, game: net.game });
+const sendState = () => send({ t: "state", moves, hostX: net.hostX, game: net.game, draw: net.drawn });
+const here = data => data.game === net.game && data.n === moves.length;     // about our position?
+const ended = () => over(replay(moves)) || net.drawn;
+
+// The host has both offers: the game is drawn.
+function agree() {
+  net.drawn = true;
+  drawMine = drawTheirs = false;
+  remember();
+  sendState();
+  refresh();
+}
+// Offer a draw, or accept the one offered.
+function offerDraw() {
+  if (!conn || ended()) return;
+  drawMine = true;
+  if (net.role === "host" && drawTheirs) return agree();
+  send({ t: "draw", game: net.game, n: moves.length });
+  draw();
+}
+function declineDraw() {
+  if (!conn || !drawTheirs) return;
+  drawTheirs = false;
+  send({ t: "nodraw", game: net.game, n: moves.length });
+  draw();
+}
 // A message from the relay. Only ones said to this run of the page are acted on, each once.
 function arrived(topic, payload) {
   const text = unseal(keys, topic, payload);
@@ -613,7 +662,8 @@ function hangUp() {
 function leave() {
   if (net.role === "guest" || net.guest) send({ t: "bye" });
   hangUp();
-  Object.assign(net, { role: null, code: "", token: "", guest: "", game: 1, hostX: true });
+  Object.assign(net, { role: null, code: "", token: "", guest: "", game: 1, hostX: true, drawn: false });
+  drawMine = drawTheirs = false;
   trouble = "";
   mine = theirs = false;
   peerSession = "";
@@ -652,7 +702,7 @@ function receive(data) {
     peerSession = data.s;
     if (data.t === "bye") {
       net.guest = peerSession = "";
-      conn = theirs = false;
+      conn = theirs = drawTheirs = false;
       trouble = "The other player left. Waiting for someone to join.";
       remember();
       return draw();
@@ -678,14 +728,23 @@ function receive(data) {
     return draw();
   }
   if ((data.t === "ping" || data.t === "who") && net.role === "host") {
-    if (back || data.game !== net.game || data.n !== moves.length) sendState();
+    // Their pings repeat an offer, in case the message saying so was lost.
+    if (data.t === "ping" && here(data) && !net.drawn && !!data.draw !== drawTheirs) {
+      drawTheirs = !!data.draw;
+      if (drawMine && drawTheirs) return agree();
+      draw();
+    }
+    if (back || data.game !== net.game || data.n !== moves.length || !!(data.drawn ?? net.drawn) !== net.drawn) sendState();
     if (back) draw();
   } else if (data.t === "state" && net.role === "guest" && validMoves(data.moves)) {
-    if (data.game !== net.game) mine = theirs = false;
+    const same = data.game === net.game;
+    if (!same) mine = theirs = false;
+    if (data.game !== net.game || data.draw || String(data.moves) !== String(moves)) drawMine = drawTheirs = false;
+    net.drawn = !!data.draw;
     net.game = data.game | 0;
     net.hostX = !!data.hostX;
     // A move of ours may have been lost on the way: send it again.
-    const ahead = moves.length === data.moves.length + 1 && data.moves.every((m, i) => m === moves[i])
+    const ahead = same && !net.drawn && moves.length === data.moves.length + 1 && data.moves.every((m, i) => m === moves[i])
       && replay(data.moves).player === side();
     if (ahead) send({ t: "move", game: net.game, n: data.moves.length, move: moves[moves.length - 1] });
     else moves = data.moves.slice();
@@ -694,20 +753,27 @@ function receive(data) {
     refresh();
   } else if (data.t === "move") {
     const g = replay(moves);
-    if (data.game === net.game && data.n === moves.length && g.player !== side()
+    if (here(data) && !net.drawn && g.player !== side()
         && Number.isInteger(data.move) && legal(g, data.move / 9 | 0, data.move % 9)) {
       moves.push(data.move);
+      drawMine = drawTheirs = false;
       refresh();
     } else if (net.role === "host") sendState();
     else send({ t: "sync" });
   } else if (data.t === "sync" && net.role === "host") sendState();
   else if (data.t === "rematch" && data.game === net.game) { theirs = true; rematch(); }
+  else if (data.t === "draw" && here(data) && !ended()) {
+    drawTheirs = true;
+    if (net.role === "host" && drawMine) agree(); else draw();
+  } else if (data.t === "nodraw" && here(data)) { drawMine = false; draw(); }
+  else if (data.t === "ping" && here(data) && !net.drawn) { drawTheirs = !!data.draw; draw(); }
   else if (back) draw();
 }
 // Once both ask, the host starts a new game with the sides swapped.
 function rematch() {
-  if (net.role === "host" && mine && theirs && over(replay(moves))) {
+  if (net.role === "host" && mine && theirs && ended()) {
     mine = theirs = false;
+    net.drawn = drawMine = drawTheirs = false;
     moves = [];
     net.game++;
     net.hostX = !net.hostX;
@@ -725,8 +791,9 @@ function beat() {
     trouble = "Lost the other player. Waiting for them to return.";
     draw();
   }
-  if (net.role === "host") { if (net.guest) send({ t: "ping" }); }
-  else send(conn ? { t: "ping", game: net.game, n: moves.length } : { t: "hello" });
+  const ping = { t: "ping", game: net.game, n: moves.length, draw: drawMine };
+  if (net.role === "host") { if (net.guest) send(ping); }
+  else send(conn ? { ...ping, drawn: net.drawn } : { t: "hello" });
 }
 setInterval(beat, 3000);
 
@@ -764,10 +831,20 @@ function drawOnline(finished) {
   else if (net.role === "host" && !text) text = `Code ${showCode(net.code)}. Waiting for the other player…`;
   else if (net.role === "host") text = `Code ${showCode(net.code)}. ${text}`;
   else if (net.role && !text) text = `Joining ${showCode(net.code)}…`;
+  if (net.role && conn && !finished && (drawMine || drawTheirs))
+    text = `You are ${"XO"[side()]}. ` + (drawMine ? "Draw offered: waiting for them." : "They offer a draw.");
+  else if (net.role && conn && net.drawn && !mine && !theirs) text = `You are ${"XO"[side()]}. Draw agreed.`;
   $("status").textContent = text;
   $("share").hidden = !(net.role === "host" && !conn);
+  $("drawrow").hidden = !(net.role && conn && !finished);
+  $("draw").textContent = drawTheirs ? "Accept draw" : drawMine ? "Draw offered" : "Offer draw";
+  $("draw").disabled = drawMine;
+  $("draw").style.gridColumn = drawTheirs ? "" : "1 / -1";
+  $("nodraw").hidden = !drawTheirs;
 }
 $("create").onclick = host;
+$("draw").onclick = offerDraw;
+$("nodraw").onclick = declineDraw;
 $("join").onclick = () => join($("code").value);
 $("code").onkeydown = e => { if (e.key === "Enter") join($("code").value); };
 $("share").onclick = async () => {
@@ -799,6 +876,7 @@ function refresh() {
 function reply() {
   if (!computerTurn(replay(moves))) return;
   const play = move => {
+    move = topLeft(symmetries(replay(moves)), move);      // mirror images are the same move
     const id = asked;
     clearTimeout(waiting);
     waiting = setTimeout(() => { if (id === asked) { moves.push(move); undone = []; refresh(); } }, (rival === 2 ? 600 : 300) + REST[heat]);
@@ -812,14 +890,16 @@ function reply() {
   const best = Math.max(...result.rows.map(r => r[1]));
   let pool = result.rows.filter(r => r[1] >= best - (result.proven ? 0 : slack));
   if (result.proven) { const tie = Math.max(...pool.map(r => r[2])); pool = pool.filter(r => r[2] >= tie - .004); }
-  play(pool[Math.random() * pool.length | 0][0]);
+  const turns = symmetries(replay(moves)), choices = [...new Set(pool.map(r => topLeft(turns, r[0])))];
+  play(choices[Math.random() * choices.length | 0]);     // each different move equally likely
 }
 
 function choose(move) {
   const g = replay(moves);
   if (computerTurn(g) || !legal(g, move / 9 | 0, move % 9)) return;
-  if (online() && (!conn || g.player !== side())) return;
+  if (online() && (!conn || net.drawn || g.player !== side())) return;
   moves.push(move);
+  drawMine = drawTheirs = false;      // a move turns an offer down
   undone = [];
   if (online()) send({ t: "move", game: net.game, n: moves.length - 1, move });
   refresh();
@@ -839,7 +919,7 @@ function draw() {
 }
 
 function paint() {
-  const g = replay(moves), finished = over(g);
+  const g = replay(moves), finished = over(g) || (online() && net.drawn);
   $("title").innerHTML = failure ? failure
     : g.winner >= 0 ? `<span class="${g.winner ? "ot" : "xt"}">${"XO"[g.winner]} wins</span>`
     : finished ? "Draw"
@@ -851,7 +931,10 @@ function paint() {
   const complete = result && result.rows.length === legalMoves(g).length;
   const best = complete ? Math.max(...values.values()) : null;
   const show = hints && !computerTurn(g) && !twoPeople();
-  const mayPlay = !computerTurn(g) && (!online() || (conn && g.player === side()));
+  const mayPlay = !computerTurn(g) && (!online() || (conn && !net.drawn && g.player === side()));
+  // Moves that repeat another by turning or mirroring the board are faded.
+  const turns = mirrors && !twoPeople() && !finished ? symmetries(g) : null;
+  const twins = new Set(turns ? legalMoves(g).filter(m => topLeft(turns, m) !== m) : []);
   cells.forEach((cell, m) => {
     const b = m / 9 | 0, c = m % 9, open = legal(g, b, c);
     const owner = g.marks[0][b] >> c & 1 ? 0 : g.marks[1][b] >> c & 1 ? 1 : -1;
@@ -870,6 +953,7 @@ function paint() {
     cell.innerHTML = inside;
     cell.className = "cell" + (open && mayPlay ? " legal" : "") + (m === moves[moves.length - 1] ? " last" : "")
       + (show && complete && result.proven && values.get(m) === best && best >= 0 ? " best" : "");
+    if (twins.has(m)) { cell.classList.add("twin"); label += ", mirrors another move"; }
     cell.tabIndex = open ? 0 : -1;
     cell.setAttribute("aria-label", `Board ${b + 1}, square ${c + 1}, ${label}`);
   });
@@ -906,6 +990,15 @@ function paint() {
   $("pc").hidden = !linked || twoPeople();
   if (linked && !twoPeople()) $("pc").textContent = finished ? "" : computerText(g);
   if (show && !finished && pc?.move >= 0 && !(pc.mode === "exact" && pc.result < 0)) cells[pc.move].classList.add("best");
+
+  $("mirrors").disabled = twoPeople();
+  $("mirrors").classList.toggle("on", mirrors && !twoPeople());
+  $("mirrors").setAttribute("aria-pressed", mirrors);
+  $("twins").hidden = !turns;
+  if (turns) {
+    const all = legalMoves(g).length;
+    $("twins").textContent = twins.size ? `${all - twins.size} different moves out of ${all}: faded ones repeat another` : "No mirror moves here";
+  }
 
   $("heat").hidden = !heat;
   $("heat").textContent = heatText();
@@ -960,12 +1053,13 @@ $("rival").onchange = e => {
   if (was === 3 || rival === 3) { leave(); moves = []; undone = []; }
   refresh();
 };
+$("mirrors").onclick = () => { mirrors = !mirrors; save(); draw(); };
 $("level").onchange = e => { level = +e.target.value; refresh(); };
 
-const kept = () => ({ moves, undone, hints, rival, level });
+const kept = () => ({ moves, undone, hints, rival, level, mirrors });
 function save() { try { localStorage.setItem("uttt", JSON.stringify(kept())); } catch (error) {} }
 function begin(data) {
-  if (data && Array.isArray(data.moves)) ({ moves, undone = [], hints = true, rival = 1, level = 2 } = data);
+  if (data && Array.isArray(data.moves)) ({ moves, undone = [], hints = true, rival = 1, level = 2, mirrors = false } = data);
   $("rival").value = rival;
   $("level").value = level;
   startWorker();
@@ -1025,7 +1119,7 @@ if (!APP) {
   }
 }
 // An installed copy says when the website has something newer.
-const VERSION = "5191ceb008";
+const VERSION = "2f2a42cdeb";
 async function checkUpdate() {
   if (APP || window.claude || linked && !pcCode || !/^https?:$/.test(location.protocol)) return;
   try {
