@@ -2,38 +2,55 @@
 
 Notes for later changes to the solver. Newest first.
 
-## 2027-01-02: sharing one solve between cores (new switches, off until tested)
+## 2027-01-02: history, reply_history and own_small_table turned on
 
-To test them (about 10 minutes):
+You asked for every speed-up that helps to be on. Rebuild (`python run/build_solver.py`),
+then rescore records (`python run/retest.py`): the same position now searches fewer
+positions, so old scores are not comparable. One command to check the gain on your computer:
 
-    python run/benchmark.py --speedups --only history team own_small new
+    python run/benchmark.py --speedups --only history own_small team
+
+(each "off" line there should be slower than "your settings", and `team_search on` should
+not be clearly faster).
+
+- `history` (from 2026-12-31) and `own_small_table` (below) are now True.
+- `reply_history` (new): a move is also scored by how often it cut off after the opponent's
+  last move, and after your own before that. All history is kept for a whole solve instead
+  of being wiped between "can I win?" and "can I draw?".
+
+`reply_history` with one thread, against `history` alone, positions searched:
+
+| positions | 38-40 | 40-44 | 36-42 (a) | 36-42 (b) | 34-40 (a) | 34-40 (b) | slow records |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| change | -51% | -25% | -11% | -5% | -19% | +9% | -44% |
+
+About 1.4x in time over all of them; one of the small random sets got slightly worse.
+
+### Sharing one solve between cores
 
 - `own_small_table`: threads that share a solve each get their own 1 MB table for late
   positions. Cores writing to one table keep taking its cache lines from each other: on 2
   cores here each ran at about 55% of its lone speed.
-- `team_search`: instead of handing replies out to cores, every core searches the position
-  itself, and leaves a move another core is on for later (ABDADA). `team_upto` (58) is how
-  full a position may be and still be shared this way.
-- `history`: from 2026-12-31, still untested on your computer, and the biggest of the three.
+- `team_search` (off): every core searches the position itself and leaves a move another
+  core is on for later (ABDADA). It helped without `reply_history`; with everything else on
+  it was even with handing out replies on 2 threads and 10% slower with 12 threads on 2
+  cores, so it stays off. Your 12 real threads might differ.
 
-2 threads on Claude's machine, seconds (`mid` 38-40 open, `big` 40-44 open, `records`
-four of the slowest records):
+2 threads on Claude's machine, seconds, harder positions (`mid` 38-40 open, `big` 40-44
+open, `records` four of the slowest records):
 
 | Switches on | mid | big | records | total, against none |
 | --- | --- | --- | --- | --- |
 | none | 7.3 | 39.5 | 168 | |
-| `team_search` | 7.0 | 42.8 | 149 | 1.08x |
-| `own_small_table` | 5.8 | 28.0 | 115 | 1.44x |
-| `team_search`, `own_small_table` | 5.1 | 29.7 | 108 | 1.51x |
+| `own_small_table` | 5.8 | 28.0 | 115 | 1.4x |
 | `history` | 4.9 | 21.4 | 71 | 2.2x |
 | `history`, `own_small_table` | 3.9 | 16.4 | 54 | 2.9x |
-| all three | 3.2 | 18.4 | 40 | 3.5x |
+| plus `reply_history` (now the default) | 3.1 | 12.2 | 29 | 4.8x |
+| plus `team_search` as well | 2.8 | 14.5 | 27 | 4.8x |
 
-Times with several threads vary by about 15% from run to run. Answers and moves matched
-one thread on 250 positions with 2 threads and 120 with 8, for each combination of the two
-new switches. Not known: how `team_search` does on your 12 threads. With 12 threads on 2
-cores here it searched 1.5 times as many positions as handing out replies, which real
-cores may or may not repeat.
+Times with several threads vary by about 15% from run to run. With `history` and
+`side_killers` alone the positions searched rose 2-10% on three sets, so `side_killers`
+stays off.
 
 Tried and not kept: a higher fill level for the shared table while sharing (no clear
 change), and making helper threads try moves in a slightly different order (no better

@@ -69,7 +69,7 @@ def find_gcc() -> bool:
 
 SPEEDUPS = ("lazy_sort", "split_scoring", "hide_tls", "small_table_mb", "small_table_alone_mb",
             "blockers", "closed_boards", "four_way", "history", "side_killers",
-            "look_ahead", "small_from", "blockers_upto", "team_search", "team_upto", "own_small_table")
+            "look_ahead", "small_from", "blockers_upto", "team_search", "team_upto", "own_small_table", "reply_history")
 
 
 def speedups() -> "dict[str, int]":
@@ -88,7 +88,7 @@ def speedup_flags() -> "list[str]":
     fixed = [f"-DSMALL_BITS={bits[values.pop('small_table_mb')]}",
              f"-DALONE_BITS={bits[values.pop('small_table_alone_mb')]}", f"-DLOOK_AHEAD={values.pop('look_ahead')}", f"-DSPLIT={values.pop('small_from')}",
              f"-DBLOCKERS_UPTO={values.pop('blockers_upto')}", f"-DOPT_TEAM={values.pop('team_search')}",
-             f"-DTEAM_UPTO={values.pop('team_upto')}", f"-DOPT_OWN_SMALL={values.pop('own_small_table')}"]
+             f"-DTEAM_UPTO={values.pop('team_upto')}", f"-DOPT_OWN_SMALL={values.pop('own_small_table')}", f"-DOPT_REPLY_HISTORY={values.pop('reply_history')}"]
     return fixed + [f"-DOPT_{name.upper()}={value}" for name, value in values.items()]
 
 

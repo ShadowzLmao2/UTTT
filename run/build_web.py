@@ -18,7 +18,8 @@ def build() -> None:
         sys.exit("clang is needed (install LLVM). docs/index.html was not changed.")
     # your switches from core/config.py, with smaller tables for phones
     switches = [flag for flag in build_solver.speedup_flags()
-                if not flag.startswith(("-DSMALL_BITS", "-DALONE_BITS", "-DOPT_HIDE_TLS"))]
+                if not flag.startswith(("-DSMALL_BITS", "-DALONE_BITS", "-DOPT_HIDE_TLS",
+                                        "-DOPT_OWN_SMALL", "-DOPT_TEAM"))]     # one thread here
     with tempfile.TemporaryDirectory() as folder:
         wasm = os.path.join(folder, "uttt.wasm")
         subprocess.run(["clang", "--target=wasm32", "-O3", "-nostdlib", "-msimd128", "-mbulk-memory",

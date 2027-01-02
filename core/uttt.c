@@ -50,6 +50,10 @@ static int low_bit(unsigned x) { unsigned long i; _BitScanForward(&i, x); return
 #ifndef OPT_SIDE_KILLERS
 #define OPT_SIDE_KILLERS 0      // each side keeps its own last cutoff moves
 #endif
+#ifndef OPT_REPLY_HISTORY
+#define OPT_REPLY_HISTORY 0     // history also by the two moves before, kept for a whole solve
+#endif
+#define REPLY_HISTORY (OPT_HISTORY && OPT_REPLY_HISTORY)
 #ifndef OPT_TEAM
 #define OPT_TEAM 0              // threads search the same position and split the moves
 #endif
@@ -335,8 +339,18 @@ typedef struct {
 #if OPT_HISTORY
     int history[2][81];         // by side (ply parity): how often each move cut off
 #endif
+#if REPLY_HISTORY
+    // The same by the opponent's last move (answers) and our own before it (follows).
+    int (*answers)[81], (*follows)[81];     // [82][81]: reply_tables
+    int path[83];               // moves down to here, after a first 81 (none)
+    u64 history_of;             // the generation all history belongs to
+#endif
     int at_move[LEVELS], move_count[LEVELS];
 } Thread;
+#if REPLY_HISTORY
+// Kept out of the struct above, whose starting values are stored in the built file.
+static __thread int reply_tables[2][82][81];
+#endif
 static __thread Thread thread = {.killers = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
                                              -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}};
 
@@ -487,7 +501,12 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
     int finishing = COMPLETES[my_won], last = *killer, count = 0;
 #if OPT_HISTORY
     int *history = th->history[th->ply & 1];
+#if REPLY_HISTORY
+    int *answers = th->answers[th->path[th->ply + 1]], *follows = th->follows[th->path[th->ply]];
+#define HISTORY(move) ((history[move] >> HISTORY_SHIFT) + (answers[move] >> 3) + (follows[move] >> 5))
+#else
 #define HISTORY(move) (history[move] >> HISTORY_SHIFT)
+#endif
 #else
 #define HISTORY(move) 0
 #endif
@@ -657,6 +676,9 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
             other_dead |= bit;
         }
         int value = 0, level = th->ply++;
+#if REPLY_HISTORY
+        th->path[level + 2] = move;
+#endif
         if (level < LEVELS) { th->at_move[level] = i; th->move_count[level] = count; }
         if (WINS[FULL & ~dead] || WINS[FULL & ~other_dead])
             value = -search(th, nt, nm, other_dead, dead, their_won, new_won, new_closed,
@@ -675,12 +697,20 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
 #if OPT_HISTORY
                     int by = history_weight(depth);
                     history_add(&history[move], by);
-#if OPT_TEAM
-                    for (int j = 0; j < i; j++)
-                        if (scored[j] != SKIPPED) history_add(&history[scored[j] & 127], -by);
-#else
-                    for (int j = 0; j < i; j++) history_add(&history[scored[j] & 127], -by);   // tried, no cutoff
+#if REPLY_HISTORY
+                    history_add(&answers[move], by);
+                    history_add(&follows[move], by);
 #endif
+                    for (int j = 0; j < i; j++) {      // tried, no cutoff
+#if OPT_TEAM
+                        if (scored[j] == SKIPPED) continue;
+#endif
+                        history_add(&history[scored[j] & 127], -by);
+#if REPLY_HISTORY
+                        history_add(&answers[scored[j] & 127], -by);
+                        history_add(&follows[scored[j] & 127], -by);
+#endif
+                    }
 #endif
 #ifdef UTTT_TRAIN
                     if (i && depth <= train_depth) {    // the earlier moves were mistakes
@@ -789,6 +819,9 @@ EXPORT void uttt_train_depth(int filled) { train_depth = filled; }
 
 EXPORT void uttt_new_solve(void) {
     for (int i = 0; i < 20; i++) thread.killers[i] = -1;
+#if REPLY_HISTORY
+    thread.history_of = 0;      // no generation is 0, so history is wiped
+#endif
 }
 
 // -2 if callback() stopped it.
@@ -803,7 +836,16 @@ EXPORT int uttt_search(u64 mine_lo, u64 mine_hi, u64 theirs_lo, u64 theirs_hi,
     th->nodes = 0;
     th->ply = 0;
     th->root_beta = beta;
-#if OPT_HISTORY
+#if REPLY_HISTORY
+    if (th->history_of != generation) {             // a new solve starts fresh
+        th->history_of = generation;
+        memset(th->history, 0, sizeof th->history);
+        memset(reply_tables, 0, sizeof reply_tables);
+    }
+    th->answers = reply_tables[0];
+    th->follows = reply_tables[1];
+    th->path[0] = th->path[1] = 81;
+#elif OPT_HISTORY
     memset(th->history, 0, sizeof th->history);     // each question starts fresh
 #endif
     *move = -1;

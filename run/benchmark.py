@@ -177,7 +177,7 @@ def variants() -> "list[tuple[str, str]]":
         elif name != "hide_tls" or os.name != "nt":
             found.append((f"{name} {'off' if now[name] else 'on'}", f"{name}={1 - now[name]}"))
     for names in TOGETHER:
-        if not all(now[name] for name in names):
+        if sum(not now[name] for name in names) > 1:     # else one switch covers it
             found.append(("new: " + " + ".join(names), " ".join(f"{name}=1" for name in names)))
     # sg.MAX_TABLE, set when timing rather than when building
     found += [(f"main table {entries / 1e6:g}M entries", f"table={entries}") for entries in (1_500_000, 6_000_000)]
