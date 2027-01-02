@@ -483,6 +483,7 @@ from os.path import abspath, dirname, join
 sys.path.append(join(dirname(abspath(__file__)), "..", "run"))   # build_solver
 import build_solver
 shared: tuple[Callable, Callable, Callable, Callable] | None = None     # for threads, set by build_solver
+team: tuple[Callable, Callable] | None = None       # (join, size), if built with team_search
 fast_shorten: Callable[..., tuple[list[Move] | None, bool]] | None = None   # C shorten, set by build_solver
 fast_progress: Callable[[], tuple[float, int]] | None = None            # C progress, set by build_solver
 fast_candidates: Callable[..., list] | None = None      # for hardPos.py
@@ -620,7 +621,11 @@ def solve_parallel(game: Game, cores: int = DEFAULT_CORES) -> tuple[int, Move]:
             set_shared(1)
         try:
             for goal in (1, 0):     # win first, then draw
-                found: Move | None = _split(game, moves, goal, cores)
+                found: Move | None
+                if sg.team and sg.moves_played(game) >= sg.EARLY_MOVES:
+                    found = _together(game, goal, cores)
+                else:
+                    found = _split(game, moves, goal, cores)
                 if found:
                     return goal, found
             return -1, moves[0]
@@ -638,6 +643,41 @@ def solve_parallel(game: Game, cores: int = DEFAULT_CORES) -> tuple[int, Move]:
             if reached:
                 return goal, move
     return -1, moves[0]
+
+
+def _together(game: Game, goal: int, cores: int) -> Move | None:
+    # Every core searches the position itself, leaving moves another core is on for later
+    # (ABDADA). They share the table, and the first to finish answers for all.
+    assert sg.shared and sg.team
+    abort = sg.shared[2]
+    join, size = sg.team
+    stop = threading.Event()
+    size(cores)
+    try:
+        with ThreadPoolExecutor(cores) as threads:
+            running: set[Future] = {threads.submit(join, game, goal, stop) for _ in range(cores)}
+            answer: tuple[int, int] | None = None
+            try:
+                while running:
+                    sg.check_in()       # lets solve mode stop on q
+                    done, running = wait(running, timeout=0.1, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        value, move, count = future.result()
+                        sg.nodes += count
+                        if value != -2 and answer is None:      # -2: stopped
+                            answer = value, move
+                            stop.set()
+                            abort(1)
+            finally:
+                stop.set()
+                abort(1)
+                wait(running)
+                abort(0)
+    finally:
+        size(0)
+    assert answer
+    value, move = answer
+    return divmod(move, 9) if value >= goal else None
 
 
 class _Line:

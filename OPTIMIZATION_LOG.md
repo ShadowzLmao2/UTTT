@@ -2,6 +2,43 @@
 
 Notes for later changes to the solver. Newest first.
 
+## 2027-01-02: sharing one solve between cores (new switches, off until tested)
+
+To test them (about 10 minutes):
+
+    python run/benchmark.py --speedups --only history team own_small new
+
+- `own_small_table`: threads that share a solve each get their own 1 MB table for late
+  positions. Cores writing to one table keep taking its cache lines from each other: on 2
+  cores here each ran at about 55% of its lone speed.
+- `team_search`: instead of handing replies out to cores, every core searches the position
+  itself, and leaves a move another core is on for later (ABDADA). `team_upto` (58) is how
+  full a position may be and still be shared this way.
+- `history`: from 2026-12-31, still untested on your computer, and the biggest of the three.
+
+2 threads on Claude's machine, seconds (`mid` 38-40 open, `big` 40-44 open, `records`
+four of the slowest records):
+
+| Switches on | mid | big | records | total, against none |
+| --- | --- | --- | --- | --- |
+| none | 7.3 | 39.5 | 168 | |
+| `team_search` | 7.0 | 42.8 | 149 | 1.08x |
+| `own_small_table` | 5.8 | 28.0 | 115 | 1.44x |
+| `team_search`, `own_small_table` | 5.1 | 29.7 | 108 | 1.51x |
+| `history` | 4.9 | 21.4 | 71 | 2.2x |
+| `history`, `own_small_table` | 3.9 | 16.4 | 54 | 2.9x |
+| all three | 3.2 | 18.4 | 40 | 3.5x |
+
+Times with several threads vary by about 15% from run to run. Answers and moves matched
+one thread on 250 positions with 2 threads and 120 with 8, for each combination of the two
+new switches. Not known: how `team_search` does on your 12 threads. With 12 threads on 2
+cores here it searched 1.5 times as many positions as handing out replies, which real
+cores may or may not repeat.
+
+Tried and not kept: a higher fill level for the shared table while sharing (no clear
+change), and making helper threads try moves in a slightly different order (no better
+when small, much worse when large).
+
 ## 2026-12-31: small table sized per case, `small_from` 59
 
 Your test: `small_from` 59 was faster than 63 by 6% (1 solve), 7% (12 at once)

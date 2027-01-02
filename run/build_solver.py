@@ -69,7 +69,7 @@ def find_gcc() -> bool:
 
 SPEEDUPS = ("lazy_sort", "split_scoring", "hide_tls", "small_table_mb", "small_table_alone_mb",
             "blockers", "closed_boards", "four_way", "history", "side_killers",
-            "look_ahead", "small_from", "blockers_upto")
+            "look_ahead", "small_from", "blockers_upto", "team_search", "team_upto", "own_small_table")
 
 
 def speedups() -> "dict[str, int]":
@@ -87,7 +87,8 @@ def speedup_flags() -> "list[str]":
     bits = {1: 15, 2: 16, 4: 17, 8: 18, 16: 19}
     fixed = [f"-DSMALL_BITS={bits[values.pop('small_table_mb')]}",
              f"-DALONE_BITS={bits[values.pop('small_table_alone_mb')]}", f"-DLOOK_AHEAD={values.pop('look_ahead')}", f"-DSPLIT={values.pop('small_from')}",
-             f"-DBLOCKERS_UPTO={values.pop('blockers_upto')}"]
+             f"-DBLOCKERS_UPTO={values.pop('blockers_upto')}", f"-DOPT_TEAM={values.pop('team_search')}",
+             f"-DTEAM_UPTO={values.pop('team_upto')}", f"-DOPT_OWN_SMALL={values.pop('own_small_table')}"]
     return fixed + [f"-DOPT_{name.upper()}={value}" for name, value in values.items()]
 
 
@@ -353,6 +354,13 @@ def install(sg) -> None:
         sg.fast_progress = progress
     else:
         print("uttt.c has changed: run python build_solver.py to get the progress bars.", file=sys.stderr)
+
+    def join(position, goal: int, stop: "threading.Event") -> tuple[int, int, int]:
+        # One thread of a team: (result, move, positions).
+        return run(sg.pack(position), goal - 1, goal, CHECK(stop.is_set))
+
+    if hasattr(lib, "uttt_team"):       # built with team_search
+        sg.team = (join, lib.uttt_team)
 
     sg.search = search
     sg.shared = (ready, work, lib.uttt_abort, clear)

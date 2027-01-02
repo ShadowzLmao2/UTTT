@@ -25,6 +25,9 @@ closed_boards: bool = False # ignore who won a board that can't help its winner
 four_way: bool = False      # new: 4 table entries per slot instead of 2
 history: bool = False       # new: try moves that cut off before first (much faster here)
 side_killers: bool = False  # new: each side remembers its own cutoff moves
+team_search: bool = False   # new: cores search one position together (faster on 2 cores here)
+team_upto: int = 58         # with it, cores split moves below positions with up to this many filled
+own_small_table: bool = False   # new: cores sharing a solve each keep their own late-position table
 look_ahead: int = 65        # check the table for a winning reply up to this many filled (0: never)
 small_from: int = 59        # fuller positions than this use the small table (tested: was 63)
 

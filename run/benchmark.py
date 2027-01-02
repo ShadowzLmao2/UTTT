@@ -131,8 +131,10 @@ def test() -> None:
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # (open squares, positions, seed)
 SETS = ((32, 200, 102), (34, 200, 103), (36, 80, 104), (38, 24, 105))
-SPLIT_SETS = ((38, 24, 105), (40, 16, 106))      # big enough to share between cores
-NEW = ("history", "side_killers")
+SPLIT_SETS = ((38, 24, 105), (40, 16, 106), (42, 10, 9), (44, 6, 10))    # to share between cores
+# switches that work together, timed in these combinations too
+TOGETHER = (("team_search", "own_small_table"), ("history", "own_small_table"),
+            ("history", "team_search", "own_small_table"))
 
 
 def speed_worker(split: bool) -> None:
@@ -165,6 +167,8 @@ def variants() -> "list[tuple[str, str]]":
         if name in ("small_table_mb", "small_table_alone_mb"):
             kind: str = "shared" if name == "small_table_mb" else "alone"
             found += [(f"small table {kind} {mb} MB", f"{name}={mb}") for mb in (1, 2, 4, 8) if mb != now[name]]
+        elif name == "team_upto":
+            continue
         elif name == "blockers_upto":
             found += [(f"blockers up to {depth} filled", f"blockers=1 {name}={depth}") for depth in (62, 70)]
         elif name in ("look_ahead", "small_from"):
@@ -172,10 +176,9 @@ def variants() -> "list[tuple[str, str]]":
             found += [(f"{name} {value}", f"{name}={value}") for value in values if value != now[name]]
         elif name != "hide_tls" or os.name != "nt":
             found.append((f"{name} {'off' if now[name] else 'on'}", f"{name}={1 - now[name]}"))
-    if not any(now[name] for name in NEW):
-        everything: str = " ".join(f"{name}=1" for name in NEW)
-        found.append(("all new switches on", everything))
-        found.append(("all new, 2 MB table", everything + " small_table_alone_mb=2"))
+    for names in TOGETHER:
+        if not all(now[name] for name in names):
+            found.append(("new: " + " + ".join(names), " ".join(f"{name}=1" for name in names)))
     # sg.MAX_TABLE, set when timing rather than when building
     found += [(f"main table {entries / 1e6:g}M entries", f"table={entries}") for entries in (1_500_000, 6_000_000)]
     return found

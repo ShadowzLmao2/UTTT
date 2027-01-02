@@ -50,6 +50,15 @@ static int low_bit(unsigned x) { unsigned long i; _BitScanForward(&i, x); return
 #ifndef OPT_SIDE_KILLERS
 #define OPT_SIDE_KILLERS 0      // each side keeps its own last cutoff moves
 #endif
+#ifndef OPT_TEAM
+#define OPT_TEAM 0              // threads search the same position and split the moves
+#endif
+#ifndef OPT_OWN_SMALL
+#define OPT_OWN_SMALL 0         // threads sharing a solve each get their own table for late positions
+#endif
+#ifndef TEAM_UPTO
+#define TEAM_UPTO 58            // split moves only below positions with up to this many filled
+#endif
 
 #define FULL 511
 typedef uint64_t u64;
@@ -86,8 +95,26 @@ __attribute__((aligned(64)))
 #endif
 static Entry small_table[2 << (SMALL_BITS > ALONE_BITS ? SMALL_BITS : ALONE_BITS)];
 static u64 small_mask = (1ULL << ALONE_BITS) - 1;       // buckets in use, less one
-static inline Entry *bucket(u64 h, int depth) {
-    if (depth > SPLIT) return small_table + WAYS * (h & (small_mask / (WAYS / 2)));
+#if OPT_OWN_SMALL
+// Cores writing to one table keep taking its cache lines from each other, so threads
+// that share a solve each use one of these instead. Made when first needed, then reused.
+#define OWN_TABLES 64
+static Entry *own_tables[OWN_TABLES];
+static int own_taken[OWN_TABLES], sharing;
+#define LATE_PARAMS , Entry *late, u64 late_mask
+#define LATE_ARGS(th) , (th)->late, (th)->late_mask
+#define LATE_TABLE late
+#define LATE_MASK late_mask
+#define LATE_PASS , late, late_mask
+#else
+#define LATE_PARAMS
+#define LATE_ARGS(th)
+#define LATE_TABLE small_table
+#define LATE_MASK small_mask
+#define LATE_PASS
+#endif
+static inline Entry *bucket(u64 h, int depth LATE_PARAMS) {
+    if (depth > SPLIT) return LATE_TABLE + WAYS * (h & (LATE_MASK / (WAYS / 2)));
     return table + WAYS * (h & (buckets / (WAYS / 2) - 1));
 }
 
@@ -262,6 +289,36 @@ static inline void store(Entry *e, Print f, int low, int high, int move, int dep
 #endif
 }
 
+#if OPT_TEAM
+// Moves some thread of a team is searching now. Losing or overwriting one only costs speed.
+#define BUSY_SLOTS (1 << 12)
+static u64 busy[BUSY_SLOTS][4];
+static inline int is_busy(u64 mark) {
+    u64 *slot = busy[mark & (BUSY_SLOTS - 1)];
+    for (int i = 0; i < 4; i++) if (__atomic_load_n(&slot[i], __ATOMIC_RELAXED) == mark) return 1;
+    return 0;
+}
+static inline void set_busy(u64 mark) {
+    u64 *slot = busy[mark & (BUSY_SLOTS - 1)];
+    for (int i = 0; i < 4; i++)
+        if (!__atomic_load_n(&slot[i], __ATOMIC_RELAXED)) {
+            __atomic_store_n(&slot[i], mark, __ATOMIC_RELAXED);
+            return;
+        }
+    __atomic_store_n(&slot[0], mark, __ATOMIC_RELAXED);
+}
+static inline void end_busy(u64 mark) {
+    u64 *slot = busy[mark & (BUSY_SLOTS - 1)];
+    for (int i = 0; i < 4; i++)
+        if (__atomic_load_n(&slot[i], __ATOMIC_RELAXED) == mark) {
+            __atomic_store_n(&slot[i], 0, __ATOMIC_RELAXED);
+            return;
+        }
+}
+static int team_size;               // 2 or more while a team searches
+#define SKIPPED (-0x7FFFFFFF - 1)   // a move put off until later
+#endif
+
 // per top level move, for the progress bar
 #define LEVELS 8
 
@@ -271,6 +328,10 @@ typedef struct {
     u64 expanded, probes;       // for the score: see uttt_work()
     int (*check)(void);         // nonzero stops
     int stopped, ply, root_beta, killers[20];
+#if OPT_OWN_SMALL
+    Entry *late;                // this thread's table for late positions
+    u64 late_mask;
+#endif
 #if OPT_HISTORY
     int history[2][81];         // by side (ply parity): how often each move cut off
 #endif
@@ -334,7 +395,7 @@ static inline void normalise(Sq *mine, Sq *theirs, int my_dead, int their_dead, 
 #define LOOK_AHEAD 65
 #endif
 // Does the table show `move` reaches beta?
-static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int closed, int move, int beta) {
+static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int closed, int move, int beta LATE_PARAMS) {
     int b = move / 9, c = move % 9, bit = 1 << b;
     add_bits(&mine, b, 1ULL << c);
     int m = board_of(mine, b), t = board_of(theirs, b);
@@ -355,7 +416,7 @@ static int known_good(Sq mine, Sq theirs, int my_dead, int their_dead, int close
     u64 a = theirs.lo, b_key = mine.lo;     // child is opponent's view
     u64 c_key = theirs.hi | mine.hi << 18 | (u64)(target + 1) << 36;
     Print f = fingerprint(a, b_key, c_key);
-    Entry *e = bucket(f.h, depth);
+    Entry *e = bucket(f.h, depth LATE_PASS);
     for (int i = 0; i < WAYS; i++) {
         Entry x = get_entry(&e[i]);
         if (same(x, f)) return -((int)(x.data >> 48 & 3) - 1) >= beta;
@@ -393,7 +454,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
     u64 a = k_mine.lo, b_key = k_theirs.lo;
     u64 c_key = k_mine.hi | k_theirs.hi << 18 | (u64)(target + 1) << 36;
     Print f = fingerprint(a, b_key, c_key);
-    Entry *e = bucket(f.h, depth);
+    Entry *e = bucket(f.h, depth LATE_ARGS(th));
 
     int low = -1, high = 1, first = -1;
     u64 found = 0;
@@ -430,7 +491,11 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
 #else
 #define HISTORY(move) 0
 #endif
+#if OPT_TEAM
+    int scored[162], top = -0x7FFFFFFF;      // room to put moves off
+#else
     int scored[81], top = -0x7FFFFFFF;
+#endif
 #ifdef UTTT_TRAIN
     Parts parts[81];
 #endif
@@ -548,7 +613,7 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
         for (int i = 0; i < count; i++) {
             int move = scored[i] & 127;
             th->probes++;
-            if (known_good(mine, theirs, my_dead, their_dead, closed, move, beta)) {
+            if (known_good(mine, theirs, my_dead, their_dead, closed, move, beta LATE_ARGS(th))) {
                 store(e, f, beta, high, move, depth);
                 if (root_move) *root_move = move;
                 return beta;
@@ -556,9 +621,25 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
         }
     }
     int at = low > alpha ? low : alpha, best = -2, best_move = -1;
+#if OPT_TEAM
+    // A move another thread is on is left for later: its answer may be in the table by then.
+    int share = team_size > 1 && depth <= TEAM_UPTO, first_look = count;
+#endif
     for (int i = 0; i < count; i++) {
         if (OPT_LAZY_SORT && i == 1) sort_moves(scored, count);    // the first move usually cuts
         int move = (i || !OPT_LAZY_SORT ? scored[i] : top) & 127, b = move / 9, c = move % 9, bit = 1 << b;
+#if OPT_TEAM
+        u64 mark = 0;
+        if (share) {
+            mark = f.h ^ (u64)(move + 1) * 0xD6E8FEB86659FD93ULL;
+            if (i && i < first_look && is_busy(mark)) {
+                scored[count++] = scored[i];
+                scored[i] = SKIPPED;
+                continue;
+            }
+            set_busy(mark);
+        }
+#endif
         Sq nm = mine, nt = theirs;
         add_bits(&nm, b, 1ULL << c);
         int new_won = my_won, new_closed = closed, dead = my_dead, other_dead = their_dead;
@@ -581,6 +662,9 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
             value = -search(th, nt, nm, other_dead, dead, their_won, new_won, new_closed,
                             new_closed >> c & 1 ? -1 : c, -beta, -at, NULL);
         th->ply = level;
+#if OPT_TEAM
+        if (mark) end_busy(mark);
+#endif
         if (th->stopped) return 0;      // don't store half-finished results
         if (value > best) {
             best = value; best_move = move;
@@ -591,7 +675,12 @@ static int search(Thread *th, Sq mine, Sq theirs, int my_dead, int their_dead, i
 #if OPT_HISTORY
                     int by = history_weight(depth);
                     history_add(&history[move], by);
+#if OPT_TEAM
+                    for (int j = 0; j < i; j++)
+                        if (scored[j] != SKIPPED) history_add(&history[scored[j] & 127], -by);
+#else
                     for (int j = 0; j < i; j++) history_add(&history[scored[j] & 127], -by);   // tried, no cutoff
+#endif
 #endif
 #ifdef UTTT_TRAIN
                     if (i && depth <= train_depth) {    // the earlier moves were mistakes
@@ -644,10 +733,22 @@ EXPORT void uttt_clear(void) {
     generation += GEN_ONE;
     if (generation > GEN_MASK) {
         memset(small_table, 0, sizeof small_table);
+#if OPT_OWN_SMALL
+        for (int i = 0; i < OWN_TABLES; i++)
+            if (own_tables[i]) memset(own_tables[i], 0, (2 << ALONE_BITS) * sizeof(Entry));
+#endif
         if (table) memset(table, 0, buckets * 2 * sizeof *table);
         generation = GEN_ONE;
     }
 }
+
+#if OPT_TEAM
+// Call with the number of threads before a team search, and with 0 after it.
+EXPORT void uttt_team(int threads) {
+    memset(busy, 0, sizeof busy);
+    team_size = threads;
+}
+#endif
 
 EXPORT void uttt_abort(int on) {
     __atomic_store_n(&abort_all, on, __ATOMIC_RELAXED);
@@ -670,6 +771,9 @@ EXPORT void uttt_peek(u64 *out) {
 // A smaller table suits many separate solves; a bigger one, threads sharing a solve.
 EXPORT void uttt_set_shared(int shared) {
     small_mask = (1ULL << (shared ? SMALL_BITS : ALONE_BITS)) - 1;
+#if OPT_OWN_SMALL
+    sharing = shared;
+#endif
 }
 
 EXPORT int uttt_set_weights(const int16_t *values, int count) {
@@ -703,8 +807,30 @@ EXPORT int uttt_search(u64 mine_lo, u64 mine_hi, u64 theirs_lo, u64 theirs_hi,
     memset(th->history, 0, sizeof th->history);     // each question starts fresh
 #endif
     *move = -1;
+#if OPT_OWN_SMALL
+    th->late = small_table;         // the shared one, if none of our own can be had
+    th->late_mask = small_mask;
+    int own = -1;
+    if (sharing)
+        for (int i = 0; i < OWN_TABLES; i++)
+            if (!__atomic_exchange_n(&own_taken[i], 1, __ATOMIC_ACQUIRE)) {
+                if (!own_tables[i]) {       // on a cache line boundary; kept until exit
+                    void *memory = calloc((2 << ALONE_BITS) * sizeof(Entry) + 63, 1);
+                    if (memory) own_tables[i] = (Entry *)(((uintptr_t)memory + 63) & ~(uintptr_t)63);
+                }
+                if (own_tables[i]) {
+                    th->late = own_tables[i];
+                    th->late_mask = (1ULL << ALONE_BITS) - 1;
+                }
+                own = i;
+                break;
+            }
+#endif
     int result = search(th, mine, theirs, my_dead, their_dead, my_won, their_won,
                         closed, target, alpha, beta, move);
+#if OPT_OWN_SMALL
+    if (own >= 0) __atomic_store_n(&own_taken[own], 0, __ATOMIC_RELEASE);
+#endif
     *searched = th->nodes;
     return th->stopped ? -2 : result;
 }
