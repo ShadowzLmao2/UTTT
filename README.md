@@ -4,6 +4,26 @@
 
 The goal is to create opening theory and include the already solved endgame code to make the best AI assistant and opponent.
 
+## Play it
+
+**https://shadowzlmao2.github.io/UTTT/**
+
+Works in any browser, on a computer or a phone. Nothing to install.
+
+1. Open the link. You are X, X goes first, and the computer plays O on Hard.
+2. Tap a square to move. The square you pick inside a small board decides which board your opponent plays in next: top-left square sends them to the top-left board.
+3. If that board is already won or full, they can play in any open board.
+4. Win a small board with three in a row. Win the game with three small boards in a row.
+
+Under the board:
+
+- **New**, **Undo**, **Redo**: start over or step through the moves.
+- **Hints**: rate the moves you can make.
+- The first list picks the opponent: computer as O or X, two players, online, analysis board, or computer vs computer.
+- The second list picks the strength: Easy, Medium or Hard.
+
+**With a friend online:** pick *Online with a friend*, press *Create a game* and send them the code (or use *Share*). They type it in and press *Join*.
+
 ## Main menu and online play
 
 The desktop GUI (`UTTT.pyw` or `python run/gui.py`) opens on a menu: play the computer (then pick X, which goes first, or O), two players, play online, analysis board, or computer vs computer. Press **N**, or use Settings, to get back to it. To skip it and start on the board, set `main_menu = False` in `core/config.py`; **N** still opens it.
@@ -37,6 +57,7 @@ The phone sends every position by itself and shows the computer's answer: exact 
 
 ## Contents
 
+- [Play it](#play-it)
 - [About](#about)
 - [Set up](#set-up)
 - [Play](#play)
