@@ -23,6 +23,13 @@ npm run android          # copies the page in and opens Android Studio (or: npm 
 
 After changing the page or the solver: `python run/build_web.py`, then `npm run sync` in `mobile`.
 
+### Links
+
+A tapped invite or PC link opens the website. On a phone it then offers **Open this there**,
+which hands it to the app through a `uttt://` address. Pasting a whole link into the code box
+works as well. Invites shared from the app are website links, so anyone can open them.
+`npm run android` / `npm run ios` register `uttt://` by themselves.
+
 ### Your computer's solver in the app
 
 Run `python phone.py` on the computer and type the code it prints (or paste the address) into the app's

@@ -61,7 +61,7 @@ button.on { border:2px solid var(--ink); }
 [hidden] { display:none !important; }
 #list { font-size:13px; margin-top:6px; word-spacing:4px; overflow-wrap:anywhere; }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
-#update { width:100%; margin-top:6px; }
+#update, #openapp { width:100%; margin-top:6px; }
 </style>
 </head>
 <body>
@@ -75,7 +75,7 @@ button.on { border:2px solid var(--ink); }
 <div id="online" hidden>
   <div class="row two" id="lobby">
     <button class="ui" id="create">Create a game</button>
-    <div class="join"><input id="code" maxlength="14" placeholder="Code" aria-label="Game code" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="ui" id="join">Join</button></div>
+    <div class="join"><input id="code" placeholder="Code" aria-label="Game code" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="ui" id="join">Join</button></div>
   </div>
   <div class="room" id="room"><span id="status" role="status"></span><button class="ui" id="share">Share</button></div>
 </div>
@@ -103,6 +103,7 @@ button.on { border:2px solid var(--ink); }
   </select>
 </div>
 <input id="computer" type="text" hidden placeholder="Your PC: code from phone.py" aria-label="Code or address from phone.py" autocomplete="off" autocapitalize="characters" spellcheck="false">
+<button class="ui" id="openapp" hidden>Have the app installed? Open this there</button>
 <button class="ui" id="update" hidden>New version: tap to update</button>
 <div id="list"></div>
 </main>
@@ -235,6 +236,9 @@ let worker = null, busy = false, asked = 0, waiting = 0, failure = "";
 // Linked to run/phone.py on a computer, that computer solves each position too: either the page
 // was opened from it, or (in the app) its address was pasted in.
 const APP = !!window.Capacitor;
+const SITE = "https://shadowzlmao2.github.io/UTTT/", ARRIVED = location.hash;
+// An invite (#join=) or PC (#pc=) link, on the website or as uttt:// for the app.
+const linkIn = text => String(text).match(/#(join|pc)=([A-Za-z0-9-]+)/);
 let KEY = null, server = "", linked = false;
 // A computer running phone.py is reached either at its address on the same network,
 // or from anywhere through the relay, with the code it prints.
@@ -735,7 +739,8 @@ function host() {
   connect();
 }
 function join(text) {
-  const code = String(text).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const pasted = linkIn(text);      // a whole invite link works too
+  const code = String(pasted?.[1] === "join" ? pasted[2] : text).toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (code.length !== CODE_LENGTH) { trouble = `A code has ${CODE_LENGTH} letters and numbers.`; return draw(); }
   leave();
   Object.assign(net, { role: "guest", code, token: randomCode(16) });
@@ -744,7 +749,9 @@ function join(text) {
   refresh();
   connect();
 }
-const invite = () => !APP && /^https?:$/.test(location.protocol) ? `${location.origin}${location.pathname}#join=${net.code}` : showCode(net.code);
+// The app's own address means nothing to anyone else: it shares the website's.
+const invite = () => APP ? `${SITE}#join=${net.code}`
+  : /^https?:$/.test(location.protocol) ? `${location.origin}${location.pathname}#join=${net.code}` : showCode(net.code);
 
 function drawOnline(finished) {
   $("online").hidden = !online();
@@ -981,6 +988,8 @@ function useComputer(text) {
   return !text || linked;
 }
 function enterComputer(text) {
+  const pasted = linkIn(text);
+  if (pasted?.[1] === "pc") text = pasted[2];
   const good = useComputer(text);
   try { localStorage.setItem("uttt-computer", good ? text : ""); } catch (error) {}
   $("computer").value = good && pcCode ? showCode(pcCode) : text;
@@ -1024,9 +1033,50 @@ $("update").onclick = async () => {
 };
 checkUpdate();
 document.addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdate(); });
+// A link tapped while the game is already open.
+function openLink(url) {
+  const found = linkIn(url);
+  if (!found) return;
+  const code = found[2].toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (found[1] === "pc") {
+    if (!mayPair) return;
+    enterComputer(code);
+    return refresh();
+  }
+  rival = 3;
+  $("rival").value = 3;
+  if (net.role && net.code === code) { refresh(); if (!relay) connect(); }
+  else { refresh(); join(code); }
+}
+window.addEventListener("hashchange", () => {
+  const url = location.hash;
+  if (!linkIn(url)) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  openLink(url);
+});
+// A link opened on a phone's browser can be handed on to the app.
+const handOn = linkIn(ARRIVED);
+$("openapp").hidden = !(handOn && !APP && !window.claude && /Android|iPhone|iPad/.test(navigator.userAgent));
+$("openapp").onclick = () => {
+  const [, kind, code] = handOn;
+  if (kind === "join") { leave(); draw(); }       // free the seat for the app
+  location.href = `uttt://open#${kind}=${code}`;
+  // Still here a moment later: there is no app, so carry on in the browser.
+  setTimeout(() => { if (!document.hidden && kind === "join") join(code); }, 2500);
+};
 window.claude?.hot?.snapshot?.(kept);
 if (window.claude?.hot?.ready) window.claude.hot.ready(data => begin(data?.moves ? data : stored));
 else begin(window.claude?.hot?.data?.moves ? window.claude.hot.data : stored);
+const appLinks = window.Capacitor?.Plugins?.App;
+if (appLinks) {
+  appLinks.addListener("appUrlOpen", event => openLink(event.url));
+  appLinks.getLaunchUrl().then(launch => {
+    // It stays the same if the page reloads: act on it once.
+    if (!launch?.url || sessionStorage.getItem("uttt-launch") === launch.url) return;
+    sessionStorage.setItem("uttt-launch", launch.url);
+    openLink(launch.url);
+  }).catch(() => {});
+}
 </script>
 </body>
 </html>
